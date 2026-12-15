@@ -1,0 +1,15 @@
+node_modules/
+dist/
+.firebase/
+firebase-debug.log
+.env
+.env.*
+
+# Promo video intermediate build artifacts
+promo-video/node_modules/
+promo-video/elbahr_build/
+promo-video/audio/
+promo-video/frames/
+promo-video/clips/
+promo-video/screens/
+promo-video/HesabatiPro-Reels-AR.mp4

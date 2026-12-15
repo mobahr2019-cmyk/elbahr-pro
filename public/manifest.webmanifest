@@ -1,0 +1,19 @@
+{
+  "name": "البحر برو - حسابات المحلات",
+  "short_name": "البحر برو",
+  "description": "كل حسابات محلك في مكان واحد — موبايل وكمبيوتر ومتصفح بمزامنة لحظية",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0D0B0A",
+  "theme_color": "#0D0B0A",
+  "dir": "rtl",
+  "lang": "ar",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

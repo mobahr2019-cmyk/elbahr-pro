@@ -1,0 +1,10 @@
+{
+  "name": "hesabati-promo-video",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "ffmpeg-static": "^5.2.0",
+    "msedge-tts": "^2.0.3",
+    "puppeteer-core": "^26.1.0"
+  }
+}

@@ -1,0 +1,594 @@
+// Core Accounting Engine for Hesabati Pro (pure immutable state transitions + full integrity checks)
+
+export const STORAGE_KEY = 'hesabati_pro_data_v1';
+
+export function uid(prefix = 'id') {
+  return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+}
+
+export function todayDateKey(d = new Date()) {
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+export function monthKeyFromDate(dateKey) {
+  return String(dateKey || todayDateKey()).slice(0, 7);
+}
+
+export function createInitialState() {
+  const now = new Date().toISOString();
+  return {
+    version: 1,
+    updatedAt: 0,
+    account: null, // { username, uid, email, createdAt }
+    settings: {
+      shopName: 'محلي',
+      ownerTitle: 'البحر برو',
+      currency: 'ج.م',
+      theme: 'dark-gold', // 'dark-gold' | 'dark-emerald' | 'dark-ocean' | 'light-clean'
+      hideAmounts: false,
+      monthlyGoal: 25000,
+      goldPricePerGram: 4100
+    },
+    vaults: [
+      { id: 'v_cash_main', name: 'خزنة المحل الرئيسية', type: 'cash', balance: 0, createdAt: now },
+      { id: 'v_vodafone', name: 'فودافون كاش', type: 'wallet', balance: 0, createdAt: now },
+      { id: 'v_bank_main', name: 'الحساب البنكي', type: 'bank', balance: 0, createdAt: now }
+    ],
+    products: [],
+    parties: [], // customers & suppliers
+    employees: [
+      { id: 'emp_owner', name: 'صاحب المحل', role: 'مدير', phone: '', active: true, createdAt: now }
+    ],
+    transactions: [],
+    damages: [],
+    batches: []
+  };
+}
+
+export function loadState() {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (!raw) return createInitialState();
+    const parsed = JSON.parse(raw);
+    const base = createInitialState();
+    return {
+      ...base,
+      ...parsed,
+      settings: { ...base.settings, ...(parsed.settings || {}) },
+      vaults: Array.isArray(parsed.vaults) && parsed.vaults.length ? parsed.vaults : base.vaults,
+      products: Array.isArray(parsed.products) ? parsed.products : [],
+      parties: Array.isArray(parsed.parties) ? parsed.parties : [],
+      employees: Array.isArray(parsed.employees) && parsed.employees.length ? parsed.employees : base.employees,
+      transactions: Array.isArray(parsed.transactions) ? parsed.transactions : [],
+      damages: Array.isArray(parsed.damages) ? parsed.damages : [],
+      batches: Array.isArray(parsed.batches) ? parsed.batches : []
+    };
+  } catch {
+    return createInitialState();
+  }
+}
+
+export function saveState(state) {
+  const next = { ...state, updatedAt: Date.now() };
+  localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+  return next;
+}
+
+// Helper: clone top-level arrays safely
+function cloneCollections(state) {
+  return {
+    vaults: state.vaults.map((v) => ({ ...v })),
+    products: state.products.map((p) => ({ ...p })),
+    parties: state.parties.map((p) => ({ ...p })),
+    transactions: [...state.transactions],
+    damages: [...state.damages]
+  };
+}
+
+function adjustVault(vaults, vaultId, delta, enforceNonNegative = true) {
+  const idx = vaults.findIndex((v) => v.id === vaultId);
+  if (idx === -1) throw new Error('الخزنة أو البنك المختار غير موجود');
+  const nextBal = Number((vaults[idx].balance + delta).toFixed(2));
+  if (enforceNonNegative && nextBal < -0.001) {
+    throw new Error(`رصيد "${vaults[idx].name}" غير كافي! المتاح حالياً ${vaults[idx].balance.toLocaleString('ar-EG')} ج.م`);
+  }
+  vaults[idx].balance = Math.max(0, nextBal);
+}
+
+function adjustParty(parties, partyId, delta) {
+  const idx = parties.findIndex((p) => p.id === partyId);
+  if (idx === -1) throw new Error('العميل أو المورد المختار غير موجود');
+  parties[idx].balance = Number((parties[idx].balance + delta).toFixed(2));
+}
+
+function applyTransactionEffects(cols, tx, direction = 1) {
+  // direction = 1 (apply), -1 (reverse for delete/edit)
+  const amt = Number(tx.amount) || 0;
+  const enforceGuard = direction === 1;
+
+  switch (tx.type) {
+    case 'income':
+    case 'maintenance': {
+      if (tx.paymentMethod === 'credit') {
+        if (tx.partyId) adjustParty(cols.parties, tx.partyId, amt * direction);
+      } else {
+        if (tx.vaultId) adjustVault(cols.vaults, tx.vaultId, amt * direction, !enforceGuard);
+      }
+      break;
+    }
+    case 'accessory': {
+      // POS / Goods Sale
+      if (Array.isArray(tx.items) && tx.items.length > 0) {
+        for (const line of tx.items) {
+          const pIdx = cols.products.findIndex((p) => p.id === line.productId);
+          if (pIdx !== -1) {
+            const p = cols.products[pIdx];
+            const nextQty = p.qty - line.qty * direction;
+            if (direction === 1 && nextQty < 0) {
+              throw new Error(`الكمية المتاحة من "${p.name}" هي ${p.qty} فقط`);
+            }
+            p.qty = Math.max(0, nextQty);
+            p.totalSold = Math.max(0, (p.totalSold || 0) + line.qty * direction);
+          }
+        }
+      }
+      if (tx.paymentMethod === 'credit') {
+        if (!tx.partyId) throw new Error('لازم تختار العميل في البيع الآجل');
+        adjustParty(cols.parties, tx.partyId, amt * direction);
+      } else {
+        if (tx.vaultId) adjustVault(cols.vaults, tx.vaultId, amt * direction, !enforceGuard);
+      }
+      break;
+    }
+    case 'expense': {
+      if (tx.vaultId) adjustVault(cols.vaults, tx.vaultId, -amt * direction, enforceGuard);
+      break;
+    }
+    case 'purchase': {
+      if (Array.isArray(tx.items) && tx.items.length > 0) {
+        for (const line of tx.items) {
+          const pIdx = cols.products.findIndex((p) => p.id === line.productId);
+          if (pIdx !== -1) {
+            const p = cols.products[pIdx];
+            const nextQty = p.qty + line.qty * direction;
+            if (direction === -1 && nextQty < 0) {
+              throw new Error(`لا يمكن حذف الشراء لأن بضاعة "${p.name}" اتباع منها بالفعل`);
+            }
+            p.qty = Math.max(0, nextQty);
+            p.totalBought = Math.max(0, (p.totalBought || 0) + line.qty * direction);
+            if (direction === 1 && line.unitPrice > 0) {
+              p.buyPrice = Number(line.unitPrice);
+            }
+          }
+        }
+      }
+      if (tx.paymentMethod === 'credit') {
+        if (!tx.partyId) throw new Error('لازم تختار المورد في الشراء الآجل');
+        adjustParty(cols.parties, tx.partyId, amt * direction);
+      } else {
+        if (tx.vaultId) adjustVault(cols.vaults, tx.vaultId, -amt * direction, enforceGuard);
+      }
+      break;
+    }
+    case 'debt_collect': {
+      if (!tx.partyId) throw new Error('اختار العميل أولاً');
+      if (!tx.vaultId) throw new Error('اختار الخزنة أو البنك أولاً');
+      adjustVault(cols.vaults, tx.vaultId, amt * direction, !enforceGuard);
+      adjustParty(cols.parties, tx.partyId, -amt * direction);
+      break;
+    }
+    case 'debt_pay': {
+      if (!tx.partyId) throw new Error('اختار المورد أولاً');
+      if (!tx.vaultId) throw new Error('اختار الخزنة أو البنك أولاً');
+      adjustVault(cols.vaults, tx.vaultId, -amt * direction, enforceGuard);
+      adjustParty(cols.parties, tx.partyId, -amt * direction);
+      break;
+    }
+    case 'vault_deposit': {
+      if (!tx.vaultId) throw new Error('اختار الخزنة أو البنك أولاً');
+      adjustVault(cols.vaults, tx.vaultId, amt * direction, !enforceGuard);
+      break;
+    }
+    case 'vault_withdraw': {
+      if (!tx.vaultId) throw new Error('اختار الخزنة أو البنك أولاً');
+      adjustVault(cols.vaults, tx.vaultId, -amt * direction, enforceGuard);
+      break;
+    }
+    case 'vault_transfer': {
+      if (!tx.vaultId || !tx.toVaultId) throw new Error('اختار خزنة المصدر والوجهة');
+      if (tx.vaultId === tx.toVaultId) throw new Error('مينفعش تحوّل لنفس الخزنة');
+      adjustVault(cols.vaults, tx.vaultId, -amt * direction, enforceGuard);
+      adjustVault(cols.vaults, tx.toVaultId, amt * direction, !enforceGuard);
+      break;
+    }
+    default:
+      break;
+  }
+}
+
+export function addTransaction(state, payload) {
+  const amt = Number(payload.amount);
+  if (!Number.isFinite(amt) || amt <= 0) {
+    throw new Error('المبلغ لازم يكون رقم أكبر من صفر');
+  }
+
+  const dateKey = payload.dateKey || todayDateKey();
+  const tx = {
+    id: uid('tx'),
+    createdAt: new Date().toISOString(),
+    dateKey,
+    monthKey: monthKeyFromDate(dateKey),
+    batchId: null, // open current day/batch
+    type: payload.type,
+    title: (payload.title || '').trim() || getDefaultTitleForType(payload.type),
+    amount: Number(amt.toFixed(2)),
+    paymentMethod: payload.paymentMethod || 'cash',
+    vaultId: payload.vaultId || state.vaults[0]?.id || '',
+    toVaultId: payload.toVaultId || '',
+    partyId: payload.partyId || '',
+    partyName: payload.partyName || state.parties.find((p) => p.id === payload.partyId)?.name || '',
+    brand: (payload.brand || '').trim(),
+    deviceModel: (payload.deviceModel || '').trim(),
+    fault: (payload.fault || '').trim(),
+    partsCost: Number(payload.partsCost) || 0,
+    maintenanceStatus: payload.maintenanceStatus || 'done',
+    employeeId: payload.employeeId || '',
+    employeeName: payload.employeeName || state.employees.find((e) => e.id === payload.employeeId)?.name || '',
+    items: Array.isArray(payload.items) ? payload.items : [],
+    notes: (payload.notes || '').trim()
+  };
+
+  const cols = cloneCollections(state);
+  applyTransactionEffects(cols, tx, 1);
+  cols.transactions = [tx, ...cols.transactions];
+
+  return {
+    ...state,
+    ...cols
+  };
+}
+
+export function deleteTransaction(state, txId) {
+  const existing = state.transactions.find((t) => t.id === txId);
+  if (!existing) throw new Error('الحركة غير موجودة');
+  if (existing.batchId) throw new Error('لا يمكن حذف حركة داخل دفعة مقفولة ومحمية');
+
+  const cols = cloneCollections(state);
+  applyTransactionEffects(cols, existing, -1);
+  cols.transactions = cols.transactions.filter((t) => t.id !== txId);
+
+  return {
+    ...state,
+    ...cols
+  };
+}
+
+export function updateTransaction(state, txId, updates) {
+  const existing = state.transactions.find((t) => t.id === txId);
+  if (!existing) throw new Error('الحركة غير موجودة');
+  if (existing.batchId) throw new Error('لا يمكن تعديل حركة داخل دفعة مقفولة ومحمية');
+
+  const amt = Number(updates.amount ?? existing.amount);
+  if (!Number.isFinite(amt) || amt <= 0) throw new Error('المبلغ لازم يكون أكبر من صفر');
+
+  const cols = cloneCollections(state);
+  // 1. Reverse old
+  applyTransactionEffects(cols, existing, -1);
+
+  const nextDateKey = updates.dateKey || existing.dateKey;
+  const updatedTx = {
+    ...existing,
+    ...updates,
+    amount: Number(amt.toFixed(2)),
+    dateKey: nextDateKey,
+    monthKey: monthKeyFromDate(nextDateKey),
+    partyName: updates.partyId !== undefined
+      ? (state.parties.find((p) => p.id === updates.partyId)?.name || updates.partyName || '')
+      : (updates.partyName ?? existing.partyName),
+    employeeName: updates.employeeId !== undefined
+      ? (state.employees.find((e) => e.id === updates.employeeId)?.name || '')
+      : existing.employeeName
+  };
+
+  // 2. Apply updated
+  applyTransactionEffects(cols, updatedTx, 1);
+  cols.transactions = cols.transactions.map((t) => (t.id === txId ? updatedTx : t));
+
+  return {
+    ...state,
+    ...cols
+  };
+}
+
+export function recordDamage(state, { productId, qty, reason, dateKey }) {
+  const count = Number(qty);
+  if (!Number.isFinite(count) || count <= 0) throw new Error('الكمية التالفة لازم تكون أكبر من صفر');
+  const cols = cloneCollections(state);
+  const pIdx = cols.products.findIndex((p) => p.id === productId);
+  if (pIdx === -1) throw new Error('اختار الصنف التالف أولاً');
+  const product = cols.products[pIdx];
+  if (product.qty < count) {
+    throw new Error(`الكمية المتاحة في المخزن هي ${product.qty} فقط`);
+  }
+  product.qty -= count;
+  const dKey = dateKey || todayDateKey();
+  const totalLoss = Number((count * (product.buyPrice || 0)).toFixed(2));
+  const damage = {
+    id: uid('dmg'),
+    productId: product.id,
+    productName: product.name,
+    brand: product.brand || '',
+    qty: count,
+    unitCost: product.buyPrice || 0,
+    totalLoss,
+    reason: (reason || '').trim() || 'تلف بالمخزن',
+    dateKey: dKey,
+    monthKey: monthKeyFromDate(dKey),
+    createdAt: new Date().toISOString(),
+    batchId: null
+  };
+  // Strictly does NOT affect vaults or income!
+  cols.damages = [damage, ...cols.damages];
+  return { ...state, ...cols };
+}
+
+export function deleteDamage(state, damageId) {
+  const existing = state.damages.find((d) => d.id === damageId);
+  if (!existing) throw new Error('السجل غير موجود');
+  if (existing.batchId) throw new Error('التالف داخل دفعة مقفولة ومحمية');
+  const cols = cloneCollections(state);
+  const pIdx = cols.products.findIndex((p) => p.id === existing.productId);
+  if (pIdx !== -1) cols.products[pIdx].qty += existing.qty;
+  cols.damages = cols.damages.filter((d) => d.id !== damageId);
+  return { ...state, ...cols };
+}
+
+export function closeCurrentDay(state, note = '') {
+  const openTx = state.transactions.filter((t) => !t.batchId);
+  const openDmg = state.damages.filter((d) => !d.batchId);
+  if (openTx.length === 0 && openDmg.length === 0) {
+    throw new Error('مفيش حركات جديدة في اليوم الحالي عشان تتقفل');
+  }
+
+  let totalIncome = 0;
+  let totalExpense = 0;
+  for (const tx of openTx) {
+    if (isIncomeType(tx.type)) totalIncome += tx.amount;
+    if (isExpenseType(tx.type)) totalExpense += tx.amount;
+  }
+
+  const cashSnapshot = state.vaults.filter((v) => v.type === 'cash').reduce((s, v) => s + v.balance, 0);
+  const banksSnapshot = state.vaults.filter((v) => v.type !== 'cash').reduce((s, v) => s + v.balance, 0);
+  const dKey = todayDateKey();
+  const batchNumber = (state.batches?.length || 0) + 1;
+  const batchId = uid('batch');
+
+  const batch = {
+    id: batchId,
+    number: batchNumber,
+    closedAt: new Date().toISOString(),
+    dateKey: dKey,
+    monthKey: monthKeyFromDate(dKey),
+    totalIncome: Number(totalIncome.toFixed(2)),
+    totalExpense: Number(totalExpense.toFixed(2)),
+    netProfit: Number((totalIncome - totalExpense).toFixed(2)),
+    txCount: openTx.length,
+    damageCount: openDmg.length,
+    cashSnapshot: Number(cashSnapshot.toFixed(2)),
+    banksSnapshot: Number(banksSnapshot.toFixed(2)),
+    note: note.trim()
+  };
+
+  return {
+    ...state,
+    transactions: state.transactions.map((t) => (t.batchId ? t : { ...t, batchId })),
+    damages: state.damages.map((d) => (d.batchId ? d : { ...d, batchId })),
+    batches: [batch, ...(state.batches || [])]
+  };
+}
+
+export function isIncomeType(type) {
+  return type === 'income' || type === 'maintenance' || type === 'accessory';
+}
+
+export function isExpenseType(type) {
+  return type === 'expense';
+}
+
+export function getDefaultTitleForType(type) {
+  const map = {
+    income: 'دخل عام',
+    expense: 'مصروف',
+    maintenance: 'صيانة جهاز',
+    accessory: 'بيع اكسسوار / بضاعة',
+    purchase: 'شراء بضاعة',
+    debt_collect: 'قبض من عميل',
+    debt_pay: 'سداد لمورد',
+    vault_deposit: 'إيداع بالخزنة',
+    vault_withdraw: 'سحب من الخزنة',
+    vault_transfer: 'تحويل بين الخزن'
+  };
+  return map[type] || 'حركة';
+}
+
+export function getTypeMeta(type) {
+  const map = {
+    income: { label: 'دخل', color: 'green', sign: '+' },
+    maintenance: { label: 'صيانة', color: 'gold', sign: '+' },
+    accessory: { label: 'اكسسوار / بيع', color: 'green', sign: '+' },
+    expense: { label: 'مصروف', color: 'red', sign: '-' },
+    purchase: { label: 'مشتريات', color: 'orange', sign: '-' },
+    debt_collect: { label: 'قبض عميل', color: 'cyan', sign: '+' },
+    debt_pay: { label: 'سداد مورد', color: 'red', sign: '-' },
+    vault_deposit: { label: 'إيداع', color: 'green', sign: '+' },
+    vault_withdraw: { label: 'سحب', color: 'red', sign: '-' },
+    vault_transfer: { label: 'تحويل', color: 'blue', sign: '⇄' }
+  };
+  return map[type] || { label: 'حركة', color: 'gold', sign: '' };
+}
+
+export function computeDashboardStats(state, selectedMonth = 'all') {
+  const openTx = state.transactions.filter((t) => !t.batchId);
+  const scopedTx = selectedMonth === 'all'
+    ? state.transactions
+    : state.transactions.filter((t) => t.monthKey === selectedMonth);
+
+  const todayIncome = openTx.filter((t) => isIncomeType(t.type)).reduce((s, t) => s + t.amount, 0);
+  const todayExpense = openTx.filter((t) => isExpenseType(t.type)).reduce((s, t) => s + t.amount, 0);
+  const todayNet = todayIncome - todayExpense;
+
+  const totalIncome = scopedTx.filter((t) => isIncomeType(t.type)).reduce((s, t) => s + t.amount, 0);
+  const totalExpense = scopedTx.filter((t) => isExpenseType(t.type)).reduce((s, t) => s + t.amount, 0);
+  const totalNet = totalIncome - totalExpense;
+
+  const totalCash = state.vaults.filter((v) => v.type === 'cash').reduce((s, v) => s + v.balance, 0);
+  const totalBanks = state.vaults.filter((v) => v.type !== 'cash').reduce((s, v) => s + v.balance, 0);
+  const totalMoney = totalCash + totalBanks;
+
+  const currentMonthKey = monthKeyFromDate(todayDateKey());
+  const currentMonthNet = state.transactions
+    .filter((t) => t.monthKey === currentMonthKey)
+    .reduce((s, t) => s + (isIncomeType(t.type) ? t.amount : isExpenseType(t.type) ? -t.amount : 0), 0);
+
+  const stockCount = state.products.filter((p) => p.qty > 0).length;
+  const stockUnits = state.products.reduce((s, p) => s + (p.qty || 0), 0);
+  const stockBuyValue = state.products.reduce((s, p) => s + (p.qty || 0) * (p.buyPrice || 0), 0);
+  const stockSellValue = state.products.reduce((s, p) => s + (p.qty || 0) * (p.sellPrice || 0), 0);
+
+  return {
+    todayIncome,
+    todayExpense,
+    todayNet,
+    totalIncome,
+    totalExpense,
+    totalNet,
+    totalCash,
+    totalBanks,
+    totalMoney,
+    currentMonthNet,
+    openTxCount: openTx.length,
+    stockCount,
+    stockUnits,
+    stockBuyValue,
+    stockSellValue
+  };
+}
+
+export function computeZakat(state) {
+  const totalCash = state.vaults.filter((v) => v.type === 'cash').reduce((s, v) => s + v.balance, 0);
+  const totalBanks = state.vaults.filter((v) => v.type !== 'cash').reduce((s, v) => s + v.balance, 0);
+  const stockBuyValue = state.products.reduce((s, p) => s + (p.qty || 0) * (p.buyPrice || 0), 0);
+  const customerReceivables = state.parties
+    .filter((p) => p.role === 'customer' && p.balance > 0)
+    .reduce((s, p) => s + p.balance, 0);
+  const supplierPayables = state.parties
+    .filter((p) => p.role === 'supplier' && p.balance > 0)
+    .reduce((s, p) => s + p.balance, 0);
+
+  const zakatBase = Math.max(0, totalCash + totalBanks + stockBuyValue + customerReceivables - supplierPayables);
+  const goldPrice = Number(state.settings?.goldPricePerGram) || 4100;
+  const nisab = goldPrice * 85;
+  const eligible = zakatBase >= nisab;
+  const zakatDue = eligible ? Number((zakatBase * 0.025).toFixed(2)) : 0;
+
+  return {
+    totalCash,
+    totalBanks,
+    stockBuyValue,
+    customerReceivables,
+    supplierPayables,
+    zakatBase,
+    goldPrice,
+    nisab,
+    eligible,
+    zakatDue
+  };
+}
+
+export function computeMonthlyReport(state, monthKey = 'all') {
+  const txs = monthKey === 'all'
+    ? state.transactions
+    : state.transactions.filter((t) => t.monthKey === monthKey);
+  const dmgs = monthKey === 'all'
+    ? state.damages
+    : state.damages.filter((d) => d.monthKey === monthKey);
+
+  let income = 0, expense = 0, maintenanceTotal = 0, maintenanceCount = 0;
+  let goodsSales = 0, goodsSalesCost = 0, goodsPurchases = 0;
+  let collected = 0, paidSuppliers = 0;
+  const serviceCounts = {};
+  const employeeStats = {};
+
+  for (const tx of txs) {
+    if (isIncomeType(tx.type)) income += tx.amount;
+    if (isExpenseType(tx.type)) expense += tx.amount;
+    if (tx.type === 'maintenance') {
+      maintenanceTotal += tx.amount;
+      maintenanceCount += 1;
+      const key = tx.brand || tx.fault || tx.title || 'صيانة عامة';
+      serviceCounts[key] = (serviceCounts[key] || 0) + tx.amount;
+    }
+    if (tx.type === 'accessory') {
+      goodsSales += tx.amount;
+      for (const item of tx.items || []) {
+        goodsSalesCost += (item.buyPrice || 0) * (item.qty || 0);
+      }
+      const key = tx.brand || tx.title || 'مبيعات بضاعة';
+      serviceCounts[key] = (serviceCounts[key] || 0) + tx.amount;
+    }
+    if (tx.type === 'income') {
+      const key = tx.title || 'دخل عام';
+      serviceCounts[key] = (serviceCounts[key] || 0) + tx.amount;
+    }
+    if (tx.type === 'purchase') goodsPurchases += tx.amount;
+    if (tx.type === 'debt_collect') collected += tx.amount;
+    if (tx.type === 'debt_pay') paidSuppliers += tx.amount;
+
+    if (tx.employeeName) {
+      if (!employeeStats[tx.employeeName]) {
+        employeeStats[tx.employeeName] = { sales: 0, purchases: 0, count: 0 };
+      }
+      employeeStats[tx.employeeName].count += 1;
+      if (isIncomeType(tx.type)) employeeStats[tx.employeeName].sales += tx.amount;
+      if (tx.type === 'purchase') employeeStats[tx.employeeName].purchases += tx.amount;
+    }
+  }
+
+  const damagesTotal = dmgs.reduce((s, d) => s + (d.totalLoss || 0), 0);
+  const topServices = Object.entries(serviceCounts)
+    .map(([name, total]) => ({ name, total }))
+    .sort((a, b) => b.total - a.total)
+    .slice(0, 6);
+
+  const employeesSummary = Object.entries(employeeStats)
+    .map(([name, st]) => ({ name, ...st }))
+    .sort((a, b) => b.sales - a.sales);
+
+  return {
+    income,
+    expense,
+    net: income - expense,
+    maintenanceTotal,
+    maintenanceCount,
+    goodsSales,
+    goodsSalesProfit: goodsSales - goodsSalesCost,
+    goodsPurchases,
+    damagesTotal,
+    damagesCount: dmgs.length,
+    collected,
+    paidSuppliers,
+    topServices,
+    employeesSummary,
+    zakat: computeZakat(state)
+  };
+}
+
+export function formatMoney(val, currency = 'ج.م', hide = false) {
+  if (hide) return '••••';
+  const num = Number(val) || 0;
+  const formatted = num.toLocaleString('en-US', { maximumFractionDigits: 2 });
+  return currency ? `${formatted} ${currency}` : formatted;
+}

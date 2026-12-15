@@ -1,0 +1,312 @@
+import React, { useState } from 'react';
+import { Users, UserCheck, Plus, ArrowDownLeft, ArrowUpRight, Trash2, CheckCircle2 } from 'lucide-react';
+import { formatMoney, uid } from '../data/accountingEngine';
+
+export default function PartiesView({
+  state,
+  initialSubTab = 'customer', // 'customer' | 'supplier' | 'employee'
+  activeEmployeeId,
+  onSelectActiveEmployee,
+  onSaveParty,
+  onSaveEmployee,
+  onDeleteEmployee,
+  onPartyPayment,
+  onNotify
+}) {
+  const hide = state.settings.hideAmounts;
+  const cur = state.settings.currency;
+
+  const [subTab, setSubTab] = useState(initialSubTab);
+  const [showAdd, setShowAdd] = useState(false);
+  const [selectedPartyId, setSelectedPartyId] = useState(null);
+
+  // Add party / employee form
+  const [name, setName] = useState('');
+  const [phone, setPhone] = useState('');
+  const [openingBalance, setOpeningBalance] = useState('0');
+  const [empRole, setEmpRole] = useState('موظف مبيعات وصيانة');
+  const [notes, setNotes] = useState('');
+
+  // Quick collect / pay form
+  const [payAmount, setPayAmount] = useState('');
+  const [payVaultId, setPayVaultId] = useState(state.vaults[0]?.id || '');
+  const [payNotes, setPayNotes] = useState('');
+  const [error, setError] = useState('');
+
+  const customers = state.parties.filter((p) => p.role === 'customer');
+  const suppliers = state.parties.filter((p) => p.role === 'supplier');
+  const totalCustomerDebt = customers.reduce((s, p) => s + Math.max(0, p.balance), 0);
+  const totalSupplierDebt = suppliers.reduce((s, p) => s + Math.max(0, p.balance), 0);
+
+  const selectedParty = state.parties.find((p) => p.id === selectedPartyId);
+  const partyTxs = selectedParty
+    ? state.transactions.filter((t) => t.partyId === selectedParty.id)
+    : [];
+
+  const handleAddSubmit = (e) => {
+    e.preventDefault();
+    setError('');
+    if (!name.trim()) return setError('اكتب الاسم الأول');
+    if (subTab === 'employee') {
+      onSaveEmployee({
+        id: uid('emp'),
+        name: name.trim(),
+        role: empRole.trim() || 'موظف',
+        phone: phone.trim(),
+        active: true,
+        createdAt: new Date().toISOString()
+      });
+      onNotify?.('تم إضافة الموظف بنجاح', 'success');
+    } else {
+      const openBal = Number(openingBalance) || 0;
+      onSaveParty({
+        id: uid('party'),
+        role: subTab,
+        name: name.trim(),
+        phone: phone.trim(),
+        openingBalance: openBal,
+        balance: openBal,
+        notes: notes.trim(),
+        createdAt: new Date().toISOString()
+      });
+      onNotify?.(subTab === 'customer' ? 'تم إضافة العميل' : 'تم إضافة المورد', 'success');
+    }
+    setName('');
+    setPhone('');
+    setOpeningBalance('0');
+    setNotes('');
+    setShowAdd(false);
+  };
+
+  const handlePaymentSubmit = (e) => {
+    e.preventDefault();
+    setError('');
+    if (!selectedParty) return;
+    const amt = Number(payAmount);
+    if (!Number.isFinite(amt) || amt <= 0) return setError('اكتب مبلغ صحيح');
+    try {
+      const isCust = selectedParty.role === 'customer';
+      onPartyPayment({
+        type: isCust ? 'debt_collect' : 'debt_pay',
+        title: isCust ? `قبض من العميل: ${selectedParty.name}` : `سداد للمورد: ${selectedParty.name}`,
+        amount: amt,
+        partyId: selectedParty.id,
+        partyName: selectedParty.name,
+        vaultId: payVaultId,
+        employeeId: activeEmployeeId,
+        notes: payNotes
+      });
+      setPayAmount('');
+      setPayNotes('');
+    } catch (err) {
+      setError(err.message);
+    }
+  };
+
+  const list = subTab === 'customer' ? customers : suppliers;
+
+  return (
+    <div>
+      <div className="kpi-grid">
+        <div className="kpi-card">
+          <span className="kpi-label">لنا عند العملاء</span>
+          <span className="kpi-val text-green">{formatMoney(totalCustomerDebt, cur, hide)}</span>
+        </div>
+        <div className="kpi-card">
+          <span className="kpi-label">للموردين عندنا</span>
+          <span className="kpi-val text-red">{formatMoney(totalSupplierDebt, cur, hide)}</span>
+        </div>
+        <div className="kpi-card">
+          <span className="kpi-label">الموظفين</span>
+          <span className="kpi-val text-gold">{state.employees.length}</span>
+        </div>
+      </div>
+
+      <div className="tab-strip">
+        <button className={subTab === 'customer' ? 'active' : ''} onClick={() => { setSubTab('customer'); setSelectedPartyId(null); }}>
+          العملاء ({customers.length})
+        </button>
+        <button className={subTab === 'supplier' ? 'active' : ''} onClick={() => { setSubTab('supplier'); setSelectedPartyId(null); }}>
+          الموردين ({suppliers.length})
+        </button>
+        <button className={subTab === 'employee' ? 'active' : ''} onClick={() => { setSubTab('employee'); setSelectedPartyId(null); }}>
+          الموظفين ({state.employees.length})
+        </button>
+      </div>
+
+      <button className="btn btn-primary btn-block" style={{ marginBottom: 12 }} onClick={() => { setShowAdd(!showAdd); setError(''); }}>
+        <Plus size={16} />
+        {subTab === 'customer' ? 'إضافة عميل جديد' : subTab === 'supplier' ? 'إضافة مورد جديد' : 'إضافة موظف جديد'}
+      </button>
+
+      {showAdd && (
+        <div className="card" style={{ borderColor: 'var(--border-accent)' }}>
+          <form onSubmit={handleAddSubmit}>
+            <div className="form-row">
+              <div className="form-group">
+                <label className="form-label">الاسم</label>
+                <input className="input" placeholder="الاسم بالكامل" value={name} onChange={(e) => setName(e.target.value)} />
+              </div>
+              <div className="form-group">
+                <label className="form-label">رقم الموبايل (اختياري)</label>
+                <input className="input" dir="ltr" placeholder="010..." value={phone} onChange={(e) => setPhone(e.target.value)} />
+              </div>
+            </div>
+            {subTab === 'employee' ? (
+              <div className="form-group">
+                <label className="form-label">الوظيفة / الدور</label>
+                <input className="input" placeholder="فني صيانة / مبيعات / كاشير" value={empRole} onChange={(e) => setEmpRole(e.target.value)} />
+              </div>
+            ) : (
+              <div className="form-row">
+                <div className="form-group">
+                  <label className="form-label">
+                    {subTab === 'customer' ? 'رصيد افتتاحي (عليه لنا)' : 'رصيد افتتاحي (له عندنا)'}
+                  </label>
+                  <input type="number" step="any" className="input" value={openingBalance} onChange={(e) => setOpeningBalance(e.target.value)} />
+                </div>
+                <div className="form-group">
+                  <label className="form-label">ملاحظات</label>
+                  <input className="input" value={notes} onChange={(e) => setNotes(e.target.value)} />
+                </div>
+              </div>
+            )}
+            {error && <p style={{ color: 'var(--red)', fontSize: '0.82rem', marginBottom: 8 }}>{error}</p>}
+            <button type="submit" className="btn btn-primary btn-block">حفظ</button>
+          </form>
+        </div>
+      )}
+
+      {/* Selected Party Ledger Modal / Card */}
+      {selectedParty && (
+        <div className="card" style={{ borderColor: 'var(--border-accent)' }}>
+          <div className="card-header">
+            <span className="card-title">
+              دفتر {selectedParty.role === 'customer' ? 'العميل' : 'المورد'}: {selectedParty.name}
+            </span>
+            <button className="mini-btn" onClick={() => setSelectedPartyId(null)}>إغلاق الدفتر</button>
+          </div>
+          <div className="stat-row">
+            <span className="text-muted">الرصيد الافتتاحي</span>
+            <strong>{formatMoney(selectedParty.openingBalance, cur, hide)}</strong>
+          </div>
+          <div className="stat-row">
+            <span className="text-muted">الرصيد الحالي</span>
+            <strong className={selectedParty.role === 'customer' ? 'text-green' : 'text-red'}>
+              {formatMoney(selectedParty.balance, cur, hide)}
+            </strong>
+          </div>
+
+          <form onSubmit={handlePaymentSubmit} style={{ marginTop: 12, paddingTop: 12, borderTop: '1px solid var(--border)' }}>
+            <div className="form-row">
+              <div className="form-group">
+                <label className="form-label">
+                  {selectedParty.role === 'customer' ? 'مبلغ القبض من العميل' : 'مبلغ السداد للمورد'}
+                </label>
+                <input type="number" step="any" className="input" placeholder="0" value={payAmount} onChange={(e) => setPayAmount(e.target.value)} />
+              </div>
+              <div className="form-group">
+                <label className="form-label">الخزنة / البنك</label>
+                <select className="select" value={payVaultId} onChange={(e) => setPayVaultId(e.target.value)}>
+                  {state.vaults.map((v) => (
+                    <option key={v.id} value={v.id}>{v.name} ({v.balance} {cur})</option>
+                  ))}
+                </select>
+              </div>
+            </div>
+            <div className="form-group">
+              <input className="input" placeholder="ملاحظة السداد / القبض (اختياري)" value={payNotes} onChange={(e) => setPayNotes(e.target.value)} />
+            </div>
+            {error && <p style={{ color: 'var(--red)', fontSize: '0.82rem', marginBottom: 8 }}>{error}</p>}
+            <button type="submit" className={`btn btn-block ${selectedParty.role === 'customer' ? 'btn-success' : 'btn-danger'}`}>
+              {selectedParty.role === 'customer' ? <ArrowDownLeft size={16} /> : <ArrowUpRight size={16} />}
+              {selectedParty.role === 'customer' ? 'تسجيل قبض' : 'تسجيل سداد'}
+            </button>
+          </form>
+
+          <div style={{ marginTop: 14 }}>
+            <div className="form-label">حركات الدفتر ({partyTxs.length})</div>
+            {partyTxs.length === 0 ? (
+              <div className="empty-state" style={{ padding: 12 }}>مفيش حركات مسجلة بعد</div>
+            ) : (
+              <div className="tx-list">
+                {partyTxs.map((t) => (
+                  <div key={t.id} className="tx-item" style={{ padding: '8px 10px' }}>
+                    <div className="tx-left">
+                      <span className="tx-title" style={{ fontSize: '0.85rem' }}>{t.title}</span>
+                      <span className="tx-sub">{t.dateKey} {t.employeeName ? `• الموظف: ${t.employeeName}` : ''}</span>
+                    </div>
+                    <span className="tx-amount text-gold">{formatMoney(t.amount, cur, hide)}</span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {subTab === 'employee' ? (
+        <div className="tx-list">
+          {state.employees.map((emp) => {
+            const isCurrent = emp.id === activeEmployeeId;
+            return (
+              <div key={emp.id} className="tx-item" style={{ borderColor: isCurrent ? 'var(--primary)' : undefined }}>
+                <div className="tx-left">
+                  <div className="tx-title-row">
+                    <span className="tx-title">{emp.name}</span>
+                    <span className="pill-badge">{emp.role}</span>
+                    {isCurrent && <span className="pill-badge green">الموظف النشط حالياً</span>}
+                  </div>
+                  {emp.phone && <span className="tx-sub">{emp.phone}</span>}
+                </div>
+                <div className="tx-actions">
+                  {!isCurrent && (
+                    <button className="mini-btn" onClick={() => onSelectActiveEmployee(emp.id)}>
+                      <CheckCircle2 size={13} color="var(--green)" /> تفعيل الوردية
+                    </button>
+                  )}
+                  {state.employees.length > 1 && (
+                    <button className="mini-btn danger" onClick={() => onDeleteEmployee(emp.id)}>
+                      <Trash2 size={12} />
+                    </button>
+                  )}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      ) : (
+        <div className="tx-list">
+          {list.length === 0 ? (
+            <div className="empty-state">
+              {subTab === 'customer' ? 'مفيش عملاء مسجلين لسه' : 'مفيش موردين مسجلين لسه'}
+            </div>
+          ) : (
+            list.map((p) => (
+              <div key={p.id} className="tx-item" style={{ cursor: 'pointer' }} onClick={() => { setSelectedPartyId(p.id); setError(''); }}>
+                <div className="module-card-info">
+                  <div className="module-icon">
+                    {subTab === 'customer' ? <Users size={18} /> : <UserCheck size={18} />}
+                  </div>
+                  <div>
+                    <div className="tx-title">{p.name}</div>
+                    <div className="tx-sub">
+                      {p.phone && <span>{p.phone}</span>}
+                      <span>• افتتاحي: {formatMoney(p.openingBalance, cur, hide)}</span>
+                    </div>
+                  </div>
+                </div>
+                <div className="tx-right">
+                  <span className={`tx-amount ${p.balance > 0 ? (subTab === 'customer' ? 'text-green' : 'text-red') : 'text-muted'}`}>
+                    {formatMoney(p.balance, cur, hide)}
+                  </span>
+                  <span className="mini-btn">فتح الدفتر</span>
+                </div>
+              </div>
+            ))
+          )}
+        </div>
+      )}
+    </div>
+  );
+}

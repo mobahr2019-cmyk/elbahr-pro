@@ -1,0 +1,23 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Authenticated per-account real-time sync for Hesabati Pro (Mobile + Desktop + Web)
+    match /hesabati_users/{userId} {
+      allow read, write: if request.auth != null && request.auth.uid == userId;
+    }
+
+    // Preserve existing locked Modeer collections untouched
+    match /debts/{id} { allow read, write: if false; }
+    match /devices/{id} { allow read, write: if false; }
+    match /finance_transactions/{id} { allow read, write: if false; }
+    match /incoming_wallet_sms/{id} { allow read, write: if false; }
+    match /receivables/{id} { allow read, write: if false; }
+    match /settings/{id} { allow read, write: if false; }
+    match /tasks/{id} { allow read, write: if false; }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
