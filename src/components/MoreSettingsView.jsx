@@ -12,7 +12,8 @@ import {
   RefreshCw,
   LogOut,
   MessageCircle,
-  PhoneCall
+  PhoneCall,
+  AlertTriangle
 } from 'lucide-react';
 import {
   DEFAULT_DEVELOPER_NAME,
@@ -37,10 +38,11 @@ export default function MoreSettingsView({
   onNavigate,
   onUpdateSettings,
   onManualSyncNow,
-  onSignOutAccount,
+  onOpenCloudLink,
+  onRequestLogout,
   onOpenAdmin,
   onExportBackup,
-  onImportBackup,
+  onSelectBackupFile,
   onLockLicense,
   onNotify
 }) {
@@ -60,14 +62,15 @@ export default function MoreSettingsView({
 
   const handleImportFile = (e) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
     const reader = new FileReader();
     reader.onload = () => {
       try {
         const parsed = JSON.parse(String(reader.result));
-        onImportBackup?.(parsed);
+        onSelectBackupFile?.(parsed);
       } catch {
-        onNotify?.('ملف النسخة الاحتياطية غير صالح', 'error');
+        onNotify?.('ملف النسخة الاحتياطية غير صالح (ليس ملف JSON صحيح)', 'error');
       }
     };
     reader.readAsText(file);
@@ -137,14 +140,25 @@ export default function MoreSettingsView({
           افتح نفس الرابط من موبايلك أو أي جهاز تاني واختار «تسجيل دخول» بنفس اسم المستخدم والباسورد — كل حركة هتظهر لحظياً بين الأجهزة على أي شبكة إنترنت.
         </p>
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-          {cloudUid && (
-            <button className="btn btn-primary" style={{ flex: 1 }} onClick={onManualSyncNow}>
-              <RefreshCw size={15} /> مزامنة فورية الآن
-            </button>
+          {cloudUid ? (
+            <>
+              <button className="btn btn-primary" style={{ flex: 1 }} onClick={onManualSyncNow}>
+                <RefreshCw size={15} /> مزامنة فورية الآن
+              </button>
+              <button className="btn btn-secondary" style={{ flex: 1 }} onClick={onRequestLogout}>
+                <LogOut size={15} /> تبديل الحساب / خروج
+              </button>
+            </>
+          ) : (
+            <>
+              <button className="btn btn-primary" style={{ flex: 1 }} onClick={onOpenCloudLink}>
+                <Cloud size={15} /> تسجيل بحساب سحابي
+              </button>
+              <button className="btn btn-secondary" style={{ flex: 1 }} onClick={onRequestLogout}>
+                <LogOut size={15} /> خروج من الحساب
+              </button>
+            </>
           )}
-          <button className="btn btn-secondary" style={{ flex: 1 }} onClick={onSignOutAccount}>
-            <LogOut size={15} /> {cloudUid ? 'تبديل الحساب / خروج' : 'تسجيل بحساب سحابي'}
-          </button>
         </div>
       </div>
 
@@ -247,7 +261,18 @@ export default function MoreSettingsView({
 
       {/* Backup */}
       <div className="card">
-        <div className="card-title" style={{ marginBottom: 10 }}>النسخ الاحتياطي للبيانات</div>
+        <div className="card-header">
+          <span className="card-title">النسخ الاحتياطي للبيانات</span>
+          <span className="pill-badge">
+            {state.settings.lastBackupAt
+              ? `آخر نسخة: ${new Date(state.settings.lastBackupAt).toLocaleDateString('ar-EG')}`
+              : 'مفيش نسخة محفوظة'}
+          </span>
+        </div>
+        <p style={{ fontSize: '0.8rem', color: 'var(--red)', marginBottom: 10, display: 'flex', alignItems: 'center', gap: 6 }}>
+          <AlertTriangle size={15} style={{ flexShrink: 0 }} />
+          تنبيه: مسح بيانات المتصفح أو الكاش بيمسح بيانات المحل المحلية — صدّر نسخة احتياطية بانتظام.
+        </p>
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
           <button className="btn btn-secondary" style={{ flex: 1 }} onClick={onExportBackup}>
             <Download size={15} /> تصدير نسخة (JSON)

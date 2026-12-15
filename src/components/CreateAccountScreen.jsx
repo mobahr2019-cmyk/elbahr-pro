@@ -1,10 +1,22 @@
 import React, { useState } from 'react';
-import { UserPlus, LogIn, Cloud, WifiOff } from 'lucide-react';
+import { UserPlus, LogIn, Cloud, WifiOff, ArrowRight } from 'lucide-react';
 import { loginCloudAccount, registerCloudAccount } from '../utils/firebaseSync';
+import { hasShopData } from '../data/accountingEngine';
 
-export default function CreateAccountScreen({ onAuthSuccess, onOfflineAccount }) {
+export default function CreateAccountScreen({
+  existingState = null,
+  isLinkingOverlay = false,
+  onAuthSuccess,
+  onOfflineAccount,
+  onCancel
+}) {
+  const localHasData = hasShopData(existingState);
+  const existingShopName = existingState?.settings?.shopName && existingState.settings.shopName !== 'محلي'
+    ? existingState.settings.shopName
+    : '';
+
   const [mode, setMode] = useState('register'); // 'register' | 'login'
-  const [shopName, setShopName] = useState('');
+  const [shopName, setShopName] = useState(existingShopName);
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [confirm, setConfirm] = useState('');
@@ -29,7 +41,7 @@ export default function CreateAccountScreen({ onAuthSuccess, onOfflineAccount })
           uid: cloud.uid,
           email: cloud.email,
           username: cloud.username,
-          shopName: shopName.trim() || cloud.username
+          shopName: shopName.trim() || existingShopName || cloud.username
         });
       } else {
         const cloud = await loginCloudAccount({ username, password });
@@ -50,10 +62,10 @@ export default function CreateAccountScreen({ onAuthSuccess, onOfflineAccount })
 
   const handleOfflineContinue = () => {
     setError('');
-    if (!username.trim()) return setError('اكتب اسم المستخدم الأول');
+    if (!username.trim() && !localHasData) return setError('اكتب اسم المستخدم الأول');
     onOfflineAccount({
-      username: username.trim(),
-      shopName: shopName.trim() || username.trim()
+      username: username.trim() || 'حساب محلي',
+      shopName: shopName.trim() || existingShopName || username.trim() || 'محلي'
     });
   };
 
@@ -69,11 +81,28 @@ export default function CreateAccountScreen({ onAuthSuccess, onOfflineAccount })
           </span>
         </div>
 
-        <p style={{ fontSize: '0.83rem', color: 'var(--muted)', marginBottom: 14, lineHeight: 1.7 }}>
+        <p style={{ fontSize: '0.83rem', color: 'var(--muted)', marginBottom: 12, lineHeight: 1.7 }}>
           {mode === 'register'
             ? 'اعمل حسابك مرة واحدة وافتحه بنفس الاسم والباسورد على الكمبيوتر والموبايل من أي شبكة إنترنت — البيانات بتتزامن لحظة بلحظة.'
-            : 'ادخل بنفس اسم المستخدم والباسورد عشان تسحب بيانات محلك فوراً وتتابع الموظفين لحظة بلحظة من أي شبكة.'}
+            : 'ادخل بنفس اسم المستخدم والباسورد للمزامنة بين الموبايل والكمبيوتر من أي شبكة.'}
         </p>
+
+        {localHasData && (
+          <div
+            style={{
+              background: 'var(--success-bg)',
+              color: 'var(--green)',
+              border: '1px solid rgba(52,211,153,0.35)',
+              borderRadius: 11,
+              padding: '8px 11px',
+              fontSize: '0.8rem',
+              fontWeight: 700,
+              marginBottom: 12
+            }}
+          >
+            بيانات محلك الحالية محفوظة على الجهاز ({existingState.transactions.length} حركة · {existingState.products.length} صنف) ومش هتتمسح — عند إنشاء حساب جديد هتترفع معاك تلقائياً.
+          </div>
+        )}
 
         <div className="tab-strip">
           <button type="button" className={mode === 'register' ? 'active' : ''} onClick={() => { setMode('register'); setError(''); }}>
@@ -151,15 +180,26 @@ export default function CreateAccountScreen({ onAuthSuccess, onOfflineAccount })
 
           <button type="submit" disabled={loading} className="btn btn-primary btn-block" style={{ padding: '12px' }}>
             {mode === 'register' ? <UserPlus size={17} /> : <LogIn size={17} />}
-            {loading ? 'جاري الاتصال بـ Firebase...' : mode === 'register' ? 'إنشاء الحساب والبدء أونلاين' : 'دخول ومزامنة البيانات'}
+            {loading
+              ? 'جاري الاتصال بـ Firebase...'
+              : mode === 'register'
+                ? (localHasData ? 'إنشاء الحساب ورفع بيانات المحل' : 'إنشاء الحساب والبدء أونلاين')
+                : 'دخول ومزامنة البيانات'}
           </button>
         </form>
 
-        <div style={{ marginTop: 14, paddingTop: 12, borderTop: '1px solid var(--border)', textAlign: 'center' }}>
-          <button type="button" className="mini-btn" style={{ margin: '0 auto', padding: '6px 12px' }} onClick={handleOfflineContinue}>
-            <WifiOff size={13} />
-            الدخول محلياً بدون إنترنت (أوفلاين)
-          </button>
+        <div style={{ marginTop: 14, paddingTop: 12, borderTop: '1px solid var(--border)', display: 'flex', justifyContent: 'center', gap: 8, flexWrap: 'wrap' }}>
+          {isLinkingOverlay ? (
+            <button type="button" className="mini-btn" style={{ padding: '7px 14px' }} onClick={onCancel}>
+              <ArrowRight size={13} />
+              رجوع للمحل بدون تغيير
+            </button>
+          ) : (
+            <button type="button" className="mini-btn" style={{ padding: '6px 12px' }} onClick={handleOfflineContinue}>
+              <WifiOff size={13} />
+              {localHasData ? 'الرجوع لبيانات المحل (أوفلاين)' : 'الدخول محلياً بدون إنترنت (أوفلاين)'}
+            </button>
+          )}
         </div>
       </div>
     </div>

@@ -61,7 +61,7 @@ export default function ActivationScreen({ reason, onActivated, onOpenAdmin, onN
         </div>
 
         <p style={{ fontSize: '0.84rem', color: 'var(--muted)', marginBottom: 14, lineHeight: 1.7 }}>
-          بياناتك كلها محفوظة على جهازك ومفيش حاجة هتتمسح. ابعت كود الجهاز اللي تحت لـ{' '}
+          <strong style={{ color: 'var(--red)' }}>تنبيه مهم:</strong> البيانات المحلية محفوظة جوه المتصفح، ومسح بيانات المتصفح أو الكاش بيمسح بيانات المحل — احرص على المزامنة السحابية أو حفظ نسخة احتياطية باستمرار. ابعت كود الجهاز اللي تحت لـ{' '}
           <strong style={{ color: 'var(--text)' }}>{adminCfg.developerName}</strong> على واتساب، وهيبعتلك كود التفعيل تحطه في الخانة اللي تحت.
         </p>
 

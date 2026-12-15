@@ -30,7 +30,8 @@ export function createInitialState() {
       theme: 'dark-gold', // 'dark-gold' | 'dark-emerald' | 'dark-ocean' | 'light-clean'
       hideAmounts: false,
       monthlyGoal: 25000,
-      goldPricePerGram: 4100
+      goldPricePerGram: 4100,
+      lastBackupAt: 0
     },
     vaults: [
       { id: 'v_cash_main', name: 'خزنة المحل الرئيسية', type: 'cash', balance: 0, createdAt: now },
@@ -71,10 +72,93 @@ export function loadState() {
   }
 }
 
-export function saveState(state) {
-  const next = { ...state, updatedAt: Date.now() };
-  localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+export function saveState(state, preserveUpdatedAt = false) {
+  const next = preserveUpdatedAt ? { ...state } : { ...state, updatedAt: Date.now() };
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+  } catch (err) {
+    throw new Error('مساحة تخزين المتصفح ممتلئة — اعمل نسخة احتياطية فوراً وفضّي مساحة');
+  }
   return next;
+}
+
+export function hasShopData(state) {
+  if (!state || typeof state !== 'object') return false;
+  return (
+    (Array.isArray(state.transactions) && state.transactions.length > 0) ||
+    (Array.isArray(state.products) && state.products.length > 0) ||
+    (Array.isArray(state.parties) && state.parties.length > 0) ||
+    (Array.isArray(state.damages) && state.damages.length > 0) ||
+    (Array.isArray(state.batches) && state.batches.length > 0) ||
+    (Array.isArray(state.vaults) && state.vaults.some((v) => Number(v.balance) > 0))
+  );
+}
+
+export function validateBackupPayload(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return { valid: false, error: 'الملف غير صالح — لازم يكون ملف نسخة احتياطية بصيغة JSON من البرنامج' };
+  }
+
+  const missing = [];
+  if (!raw.settings || typeof raw.settings !== 'object' || Array.isArray(raw.settings)) {
+    missing.push('settings (إعدادات المحل)');
+  }
+  if (!Array.isArray(raw.transactions)) {
+    missing.push('transactions (السجل اليومي)');
+  }
+  if (!Array.isArray(raw.products)) {
+    missing.push('products (بضاعة المحل)');
+  }
+  if (!Array.isArray(raw.parties)) {
+    missing.push('parties (العملاء والموردين)');
+  }
+  if (!Array.isArray(raw.vaults) || raw.vaults.length === 0) {
+    missing.push('vaults (الخزن والبنوك)');
+  }
+
+  if (missing.length > 0) {
+    return {
+      valid: false,
+      error: `ملف النسخة الاحتياطية ناقص أو غير مطابق! الحقول المطلوبة المفقودة: ${missing.join('، ')}`
+    };
+  }
+
+  const base = createInitialState();
+  const normalized = {
+    ...base,
+    ...raw,
+    settings: { ...base.settings, ...raw.settings },
+    vaults: raw.vaults,
+    products: raw.products,
+    parties: raw.parties,
+    employees: Array.isArray(raw.employees) && raw.employees.length ? raw.employees : base.employees,
+    transactions: raw.transactions,
+    damages: Array.isArray(raw.damages) ? raw.damages : [],
+    batches: Array.isArray(raw.batches) ? raw.batches : []
+  };
+
+  let lastTxDate = 'لا توجد حركات';
+  if (normalized.transactions.length > 0) {
+    const sortedDates = normalized.transactions
+      .map((t) => t.dateKey || (t.createdAt ? String(t.createdAt).slice(0, 10) : ''))
+      .filter(Boolean)
+      .sort()
+      .reverse();
+    if (sortedDates[0]) lastTxDate = sortedDates[0];
+  }
+
+  return {
+    valid: true,
+    normalized,
+    summary: {
+      shopName: normalized.settings.shopName || 'محلي',
+      txCount: normalized.transactions.length,
+      productsCount: normalized.products.length,
+      partiesCount: normalized.parties.length,
+      vaultsCount: normalized.vaults.length,
+      lastTxDate
+    }
+  };
 }
 
 // Helper: clone top-level arrays safely

@@ -24,7 +24,9 @@ import {
   ArrowUpRight,
   Cloud,
   AlertTriangle,
-  MessageCircle
+  MessageCircle,
+  Download,
+  X
 } from 'lucide-react';
 import {
   addTransaction,
@@ -35,11 +37,13 @@ import {
   deleteTransaction,
   formatMoney,
   getTypeMeta,
+  hasShopData,
   loadState,
   recordDamage,
   saveState,
   STORAGE_KEY,
-  updateTransaction
+  updateTransaction,
+  validateBackupPayload
 } from './data/accountingEngine';
 import {
   clearStoredLicense,
@@ -68,12 +72,31 @@ import ReportsZakatView from './components/ReportsZakatView';
 import MoreSettingsView from './components/MoreSettingsView';
 
 const THEME_ORDER = ['dark-gold', 'dark-emerald', 'dark-ocean', 'light-clean'];
+const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
+
+function formatDateTimeAr(ts) {
+  if (!ts || Number(ts) <= 0) return 'لا يوجد';
+  try {
+    return new Intl.DateTimeFormat('ar-EG', {
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit'
+    }).format(new Date(ts));
+  } catch {
+    return new Date(ts).toLocaleString();
+  }
+}
 
 export default function App() {
   const [licenseStatus, setLicenseStatus] = useState(() => getStoredLicenseStatus());
   const [showAdminModal, setShowAdminModal] = useState(false);
 
   const [state, setState] = useState(() => loadState());
+  const stateRef = useRef(state);
+  stateRef.current = state;
+
   const [activeTab, setActiveTab] = useState('home'); // 'home' | 'debts' | 'zakat' | 'reports' | 'more' | 'inventory' | 'vaults'
   const [activeEmployeeId, setActiveEmployeeId] = useState(() => loadState().employees[0]?.id || '');
 
@@ -85,11 +108,20 @@ export default function App() {
   const [editingGoal, setEditingGoal] = useState(false);
   const [goalDraft, setGoalDraft] = useState('');
 
+  // Data-protection modals & flows
+  const [showCloudAuthOverlay, setShowCloudAuthOverlay] = useState(false);
+  const [syncConflict, setSyncConflict] = useState(null); // { uid, email, username, remoteState, localState, localIsNewer }
+  const [pendingBackup, setPendingBackup] = useState(null); // { normalized, summary }
+  const [logoutModal, setLogoutModal] = useState(false);
+  const [logoutBackedUp, setLogoutBackedUp] = useState(false);
+  const [logoutForceConfirm, setLogoutForceConfirm] = useState(false);
+
   // Sync & Toast
   const [cloudUid, setCloudUid] = useState(null);
   const [syncStatus, setSyncStatus] = useState({ state: 'offline', label: 'محلي فقط' });
   const [toast, setToast] = useState(null);
   const applyingRemoteRef = useRef(false);
+  const syncPausedRef = useRef(false);
 
   const notify = (msg, kind = 'info') => {
     setToast({ msg, kind });
@@ -115,33 +147,51 @@ export default function App() {
     return () => clearInterval(id);
   }, []);
 
-  // Listen to Firebase Auth state & subscribe to real-time Firestore sync automatically
+  const beginLiveCloudSync = (uid) => {
+    startCloudSync(
+      uid,
+      (remote) => {
+        if (syncPausedRef.current) return;
+        if (!remote || typeof remote !== 'object') return;
+        setState((local) => {
+          // Never auto-overwrite local data if user hasn't linked this exact cloud UID yet
+          if (local.account?.uid !== uid && hasShopData(local)) {
+            return local;
+          }
+          if ((remote.updatedAt || 0) > (local.updatedAt || 0)) {
+            applyingRemoteRef.current = true;
+            const base = createInitialState();
+            const merged = {
+              ...base,
+              ...local,
+              ...remote,
+              settings: { ...base.settings, ...(remote.settings || {}) }
+            };
+            try {
+              localStorage.setItem(STORAGE_KEY, JSON.stringify(merged));
+            } catch { /* ignore */ }
+            return merged;
+          }
+          return local;
+        });
+      },
+      (st) => setSyncStatus(st)
+    );
+  };
+
+  // Listen to Firebase Auth state & subscribe to real-time Firestore sync safely (never overwrites unlinked local data)
   useEffect(() => {
     const unsubAuth = onCloudAuthChange((user) => {
       if (user?.uid) {
-        setCloudUid(user.uid);
-        startCloudSync(
-          user.uid,
-          (remote) => {
-            if (!remote || typeof remote !== 'object') return;
-            setState((local) => {
-              if ((remote.updatedAt || 0) > (local.updatedAt || 0)) {
-                applyingRemoteRef.current = true;
-                const base = createInitialState();
-                const merged = {
-                  ...base,
-                  ...local,
-                  ...remote,
-                  settings: { ...base.settings, ...(remote.settings || {}) }
-                };
-                localStorage.setItem(STORAGE_KEY, JSON.stringify(merged));
-                return merged;
-              }
-              return local;
-            });
-          },
-          (st) => setSyncStatus(st)
-        );
+        const cur = stateRef.current;
+        const alreadyLinkedSameUser = Boolean(cur.account?.cloud && cur.account?.uid === user.uid);
+        if (alreadyLinkedSameUser && !syncPausedRef.current) {
+          setCloudUid(user.uid);
+          beginLiveCloudSync(user.uid);
+        } else if (!hasShopData(cur) && !cur.account) {
+          // Completely empty device: wait for handleAuthSuccess to hydrate
+          setCloudUid(user.uid);
+        }
       } else {
         setCloudUid(null);
         stopCloudSync();
@@ -156,15 +206,232 @@ export default function App() {
 
   // Commit state change synchronously so validation errors throw cleanly to caller try/catch
   const commitState = (updater, overrideUid = null) => {
-    const nextRaw = typeof updater === 'function' ? updater(state) : updater;
+    const nextRaw = typeof updater === 'function' ? updater(stateRef.current) : updater;
     const saved = saveState(nextRaw);
     setState(saved);
     const targetUid = overrideUid || cloudUid;
-    if (targetUid && !applyingRemoteRef.current) {
+    if (targetUid && !applyingRemoteRef.current && !syncPausedRef.current) {
       pushStateToCloud(targetUid, saved, setSyncStatus);
     }
     applyingRemoteRef.current = false;
     return saved;
+  };
+
+  // Download JSON backup file without altering storage keys
+  const triggerBackupDownload = (targetState, prefix = 'elbahr-backup') => {
+    const blob = new Blob([JSON.stringify(targetState, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 16);
+    a.download = `${prefix}-${stamp}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const handleExportBackup = () => {
+    try {
+      const updated = commitState((prev) => ({
+        ...prev,
+        settings: { ...prev.settings, lastBackupAt: Date.now() }
+      }));
+      triggerBackupDownload(updated, 'elbahr-backup');
+      notify('تم تنزيل النسخة الاحتياطية بنجاح', 'success');
+      return true;
+    } catch (err) {
+      triggerBackupDownload(stateRef.current, 'elbahr-backup');
+      notify(err.message || 'تم تنزيل النسخة الاحتياطية', 'success');
+      return true;
+    }
+  };
+
+  const handleAuthSuccess = async ({ mode, uid, email, username, shopName, remoteState }) => {
+    const current = loadState();
+    const localHasData = hasShopData(current);
+
+    if (mode === 'register') {
+      // Preserve ALL existing local shop data when creating/linking a new cloud account!
+      const base = createInitialState();
+      const nextState = {
+        ...base,
+        ...current,
+        account: { username, email, uid, cloud: true, createdAt: new Date().toISOString() },
+        settings: {
+          ...base.settings,
+          ...current.settings,
+          shopName: shopName || (current.settings?.shopName !== 'محلي' ? current.settings?.shopName : username)
+        }
+      };
+      const saved = saveState(nextState);
+      syncPausedRef.current = false;
+      setState(saved);
+      setCloudUid(uid);
+      setShowCloudAuthOverlay(false);
+      setActiveEmployeeId(saved.employees[0]?.id || '');
+      await pushStateToCloud(uid, saved, setSyncStatus);
+      beginLiveCloudSync(uid);
+      notify(
+        localHasData
+          ? `تم ربط الحساب السحابي ورفع بيانات محلك (${saved.transactions.length} حركة) بنجاح!`
+          : `تم إنشاء حساب ${saved.settings.shopName} وتفعيل المزامنة أونلاين!`,
+        'success'
+      );
+      return;
+    }
+
+    // mode === 'login': Compare local updatedAt vs remoteState.updatedAt — NEVER overwrite local data without asking!
+    const remoteHasData = Boolean(
+      remoteState && typeof remoteState === 'object' && (hasShopData(remoteState) || Number(remoteState.updatedAt) > 0)
+    );
+    const localUpdatedAt = Number(current.updatedAt) || 0;
+    const remoteUpdatedAt = Number(remoteState?.updatedAt) || 0;
+
+    if (localHasData && (!remoteHasData || localUpdatedAt > remoteUpdatedAt || current.account?.uid !== uid)) {
+      syncPausedRef.current = true;
+      setSyncConflict({
+        uid,
+        email,
+        username,
+        remoteState: remoteHasData ? remoteState : null,
+        localState: current,
+        localUpdatedAt,
+        remoteUpdatedAt,
+        localIsNewer: !remoteHasData || localUpdatedAt >= remoteUpdatedAt
+      });
+      return;
+    }
+
+    // Device has no local shop data (or exact same linked account with newer cloud data): safe to hydrate remote
+    const base = createInitialState();
+    const hydrated = remoteHasData
+      ? {
+          ...base,
+          ...remoteState,
+          account: { username, email, uid, cloud: true, createdAt: remoteState.account?.createdAt || new Date().toISOString() },
+          settings: { ...base.settings, ...(remoteState.settings || {}) }
+        }
+      : {
+          ...base,
+          ...current,
+          account: { username, email, uid, cloud: true, createdAt: new Date().toISOString() }
+        };
+    const saved = saveState(hydrated, remoteHasData);
+    syncPausedRef.current = false;
+    setState(saved);
+    setCloudUid(uid);
+    setShowCloudAuthOverlay(false);
+    setActiveEmployeeId(saved.employees[0]?.id || '');
+    if (!remoteHasData) {
+      await pushStateToCloud(uid, saved, setSyncStatus);
+    }
+    beginLiveCloudSync(uid);
+    notify(`تم تسجيل الدخول ومزامنة بيانات ${saved.settings.shopName} بنجاح`, 'success');
+  };
+
+  const handleResolveSyncConflict = async (choice) => {
+    if (!syncConflict) return;
+    const { uid, email, username, remoteState, localState } = syncConflict;
+
+    if (choice === 'cancel') {
+      await logoutCloudAccount();
+      setSyncConflict(null);
+      syncPausedRef.current = false;
+      notify('تم إلغاء الدخول والاحتفاظ ببيانات جهازك زي ما هي', 'info');
+      return;
+    }
+
+    if (choice === 'upload-local') {
+      const base = createInitialState();
+      const next = {
+        ...base,
+        ...localState,
+        account: { username, email, uid, cloud: true, createdAt: localState.account?.createdAt || new Date().toISOString() },
+        settings: { ...base.settings, ...(localState.settings || {}) }
+      };
+      const saved = saveState(next);
+      setState(saved);
+      setCloudUid(uid);
+      setSyncConflict(null);
+      setShowCloudAuthOverlay(false);
+      syncPausedRef.current = false;
+      await pushStateToCloud(uid, saved, setSyncStatus);
+      beginLiveCloudSync(uid);
+      notify(`تم رفع بيانات الجهاز (${saved.transactions.length} حركة) للسحابة بنجاح`, 'success');
+      return;
+    }
+
+    if (choice === 'use-remote') {
+      // Auto-download safety backup of local data before replacing with cloud
+      if (hasShopData(localState)) {
+        triggerBackupDownload(localState, 'elbahr-auto-backup-before-cloud-sync');
+      }
+      const base = createInitialState();
+      const hydrated = remoteState
+        ? {
+            ...base,
+            ...remoteState,
+            account: { username, email, uid, cloud: true, createdAt: remoteState.account?.createdAt || new Date().toISOString() },
+            settings: { ...base.settings, ...(remoteState.settings || {}) }
+          }
+        : {
+            ...base,
+            account: { username, email, uid, cloud: true, createdAt: new Date().toISOString() }
+          };
+      const saved = saveState(hydrated, Boolean(remoteState));
+      setState(saved);
+      setCloudUid(uid);
+      setSyncConflict(null);
+      setShowCloudAuthOverlay(false);
+      setActiveEmployeeId(saved.employees[0]?.id || '');
+      syncPausedRef.current = false;
+      beginLiveCloudSync(uid);
+      notify('تم استبدال الجهاز ببيانات السحابة (واتحفظت نسخة احتياطية من المحلي تلقائياً)', 'success');
+    }
+  };
+
+  const handleSelectBackupFile = (parsed) => {
+    const result = validateBackupPayload(parsed);
+    if (!result.valid) {
+      notify(result.error, 'error');
+      return;
+    }
+    setPendingBackup(result);
+  };
+
+  const handleConfirmRestoreBackup = () => {
+    if (!pendingBackup) return;
+    // Automatically export a safety backup of the current state BEFORE replacing!
+    if (hasShopData(state)) {
+      triggerBackupDownload(state, 'elbahr-auto-backup-before-restore');
+    }
+    const preservedAccount = state.account || pendingBackup.normalized.account || null;
+    const restored = {
+      ...pendingBackup.normalized,
+      account: preservedAccount,
+      settings: {
+        ...pendingBackup.normalized.settings,
+        lastBackupAt: Date.now()
+      }
+    };
+    commitState(restored);
+    setActiveEmployeeId(restored.employees[0]?.id || '');
+    setPendingBackup(null);
+    notify('تم استرجاع النسخة الاحتياطية بنجاح (مع حفظ نسخة من الحالة السابقة تلقائياً)', 'success');
+  };
+
+  const handleConfirmLogout = async () => {
+    // Logout ONLY clears the account session — NEVER wipes shop data from localStorage!
+    if (cloudUid) {
+      await logoutCloudAccount();
+    }
+    setCloudUid(null);
+    const sessionCleared = saveState({ ...stateRef.current, account: null }, true);
+    setState(sessionCleared);
+    setLogoutModal(false);
+    setLogoutBackedUp(false);
+    setLogoutForceConfirm(false);
+    setActiveTab('home');
+    notify('تم تسجيل الخروج من جلسة الحساب — بيانات المحل محفوظة على الجهاز', 'success');
   };
 
   const months = useMemo(() => {
@@ -190,6 +457,76 @@ export default function App() {
     });
   }, [state.transactions, selectedMonth, typeFilter, searchQuery]);
 
+  const renderSyncConflictModal = () => {
+    if (!syncConflict) return null;
+    const localTxCount = syncConflict.localState?.transactions?.length || 0;
+    const localProdCount = syncConflict.localState?.products?.length || 0;
+    const remoteTxCount = syncConflict.remoteState?.transactions?.length || 0;
+    const remoteProdCount = syncConflict.remoteState?.products?.length || 0;
+    return (
+      <div className="modal-backdrop">
+        <div className="modal-card" onClick={(e) => e.stopPropagation()}>
+          <div className="modal-head">
+            <h3 style={{ display: 'flex', alignItems: 'center', gap: 8, color: 'var(--primary)' }}>
+              <AlertTriangle size={20} />
+              قرار المزامنة قبل الاستبدال
+            </h3>
+          </div>
+
+          <p style={{ fontSize: '0.9rem', fontWeight: 700, marginBottom: 14, lineHeight: 1.7 }}>
+            {syncConflict.localIsNewer
+              ? 'في شغل على الجهاز أحدث من السحابة. ترفعه ولا تستبدله؟'
+              : 'في شغل محفوظ على الجهاز وشغل أحدث على السحابة. ترفع بيانات الجهاز ولا تستبدلها ببيانات السحابة؟'}
+          </p>
+
+          <div className="card" style={{ background: 'var(--surface-2)', padding: 12, marginBottom: 10 }}>
+            <div style={{ fontWeight: 800, color: 'var(--green)', marginBottom: 4 }}>بيانات الجهاز الحالي (المحلي)</div>
+            <div className="stat-row" style={{ padding: '4px 0' }}>
+              <span className="text-muted">عدد الحركات</span>
+              <strong>{localTxCount} حركة</strong>
+            </div>
+            <div className="stat-row" style={{ padding: '4px 0' }}>
+              <span className="text-muted">عدد المنتجات</span>
+              <strong>{localProdCount} صنف</strong>
+            </div>
+            <div className="stat-row" style={{ padding: '4px 0' }}>
+              <span className="text-muted">آخر تعديل</span>
+              <span>{formatDateTimeAr(syncConflict.localUpdatedAt)}</span>
+            </div>
+          </div>
+
+          <div className="card" style={{ background: 'var(--surface-2)', padding: 12, marginBottom: 14 }}>
+            <div style={{ fontWeight: 800, color: 'var(--cyan)', marginBottom: 4 }}>بيانات السحابة ({syncConflict.username})</div>
+            <div className="stat-row" style={{ padding: '4px 0' }}>
+              <span className="text-muted">عدد الحركات</span>
+              <strong>{remoteTxCount} حركة</strong>
+            </div>
+            <div className="stat-row" style={{ padding: '4px 0' }}>
+              <span className="text-muted">عدد المنتجات</span>
+              <strong>{remoteProdCount} صنف</strong>
+            </div>
+            <div className="stat-row" style={{ padding: '4px 0' }}>
+              <span className="text-muted">آخر تعديل</span>
+              <span>{syncConflict.remoteState ? formatDateTimeAr(syncConflict.remoteUpdatedAt) : 'لا توجد بيانات سحابية بعد'}</span>
+            </div>
+          </div>
+
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+            <button className="btn btn-primary btn-block" onClick={() => handleResolveSyncConflict('upload-local')}>
+              رفع بيانات الجهاز للسحابة ({localTxCount} حركة)
+            </button>
+            <button className="btn btn-danger btn-block" onClick={() => handleResolveSyncConflict('use-remote')}>
+              استبدال الجهاز ببيانات السحابة ({remoteTxCount} حركة)
+            </button>
+            <button className="btn btn-secondary btn-block" onClick={() => handleResolveSyncConflict('cancel')}>
+              إلغاء (الاحتفاظ بالمحلي دون تغيير)
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  };
+
   // 1. Gate: Device License Activation
   if (!licenseStatus.active) {
     return (
@@ -212,48 +549,27 @@ export default function App() {
     );
   }
 
-  // 2. Gate: Cloud / Local Account Screen
-  if (!state.account) {
+  // 2. Gate: Cloud / Local Account Screen (also used as non-destructive Cloud Link overlay!)
+  if (!state.account || showCloudAuthOverlay) {
     return (
       <>
         {toast && <div className={`toast ${toast.kind}`}>{toast.msg}</div>}
         <CreateAccountScreen
-          onAuthSuccess={async ({ mode, uid, email, username, shopName, remoteState }) => {
-            setCloudUid(uid);
-            if (mode === 'login' && remoteState) {
-              const base = createInitialState();
-              const hydrated = {
-                ...base,
-                ...remoteState,
-                account: { username, email, uid, cloud: true, createdAt: remoteState.account?.createdAt || new Date().toISOString() },
-                settings: { ...base.settings, ...(remoteState.settings || {}) }
-              };
-              localStorage.setItem(STORAGE_KEY, JSON.stringify(hydrated));
-              setState(hydrated);
-              setActiveEmployeeId(hydrated.employees[0]?.id || '');
-              notify(`تم تسجيل الدخول وسحب بيانات ${hydrated.settings.shopName} بنجاح`, 'success');
-            } else {
-              const nextState = {
-                ...createInitialState(),
-                account: { username, email, uid, cloud: true, createdAt: new Date().toISOString() },
-                settings: { ...createInitialState().settings, shopName: shopName || username }
-              };
-              const saved = saveState(nextState);
-              setState(saved);
-              setActiveEmployeeId(saved.employees[0]?.id || '');
-              await pushStateToCloud(uid, saved, setSyncStatus);
-              notify(`تم إنشاء حساب ${saved.settings.shopName} وتفعيل المزامنة أونلاين!`, 'success');
-            }
-          }}
+          existingState={state}
+          isLinkingOverlay={Boolean(state.account && showCloudAuthOverlay)}
+          onAuthSuccess={handleAuthSuccess}
           onOfflineAccount={({ username, shopName }) => {
             commitState((prev) => ({
               ...prev,
               account: { username, cloud: false, createdAt: new Date().toISOString() },
-              settings: { ...prev.settings, shopName }
+              settings: { ...prev.settings, shopName: shopName || prev.settings.shopName }
             }));
-            notify(`أهلاً بيك في ${shopName} (وضع محلي)`, 'success');
+            setShowCloudAuthOverlay(false);
+            notify(`أهلاً بيك في ${shopName || state.settings.shopName} (وضع محلي)`, 'success');
           }}
+          onCancel={() => setShowCloudAuthOverlay(false)}
         />
+        {renderSyncConflictModal()}
       </>
     );
   }
@@ -307,16 +623,9 @@ export default function App() {
     }
   };
 
-  const handleExportBackup = () => {
-    const blob = new Blob([JSON.stringify(state, null, 2)], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `hesabati-backup-${new Date().toISOString().slice(0, 10)}.json`;
-    a.click();
-    URL.revokeObjectURL(url);
-    notify('تم تنزيل النسخة الاحتياطية', 'success');
-  };
+  const needsBackupReminder =
+    hasShopData(state) &&
+    (!state.settings.lastBackupAt || Date.now() - Number(state.settings.lastBackupAt) >= SEVEN_DAYS_MS);
 
   const monthPosition = months.indexOf(selectedMonth);
 
@@ -426,6 +735,31 @@ export default function App() {
             </button>
           </div>
         </header>
+
+        {/* 7-Day Browser Data-Loss Protection Reminder */}
+        {needsBackupReminder && (
+          <div
+            className="card"
+            style={{
+              background: 'var(--danger-bg)',
+              borderColor: 'rgba(248,113,113,0.45)',
+              padding: '10px 14px',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 10,
+              flexWrap: 'wrap'
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: '0.82rem', fontWeight: 700, color: 'var(--red)', flex: 1, minWidth: 200 }}>
+              <AlertTriangle size={17} style={{ flexShrink: 0 }} />
+              <span>تنبيه: مسح بيانات المتصفح بيمسح المحل — مفيش نسخة احتياطية محفوظة في آخر 7 أيام.</span>
+            </div>
+            <button className="btn btn-primary" style={{ padding: '7px 13px', fontSize: '0.82rem' }} onClick={handleExportBackup}>
+              <Download size={14} /> تصدير نسخة الآن
+            </button>
+          </div>
+        )}
 
         {/* TAB: HOME */}
         {activeTab === 'home' && (
@@ -803,20 +1137,15 @@ export default function App() {
                 notify('تم رفع ومزامنة البيانات أونلاين الآن', 'success');
               }
             }}
-            onSignOutAccount={async () => {
-              await logoutCloudAccount();
-              const fresh = createInitialState();
-              localStorage.setItem(STORAGE_KEY, JSON.stringify(fresh));
-              setState(fresh);
-              setActiveTab('home');
-              notify('تم تسجيل الخروج من الحساب', 'success');
+            onOpenCloudLink={() => setShowCloudAuthOverlay(true)}
+            onRequestLogout={() => {
+              setLogoutBackedUp(false);
+              setLogoutForceConfirm(false);
+              setLogoutModal(true);
             }}
             onOpenAdmin={() => setShowAdminModal(true)}
             onExportBackup={handleExportBackup}
-            onImportBackup={(parsed) => {
-              commitState(parsed);
-              notify('تم استيراد النسخة الاحتياطية بنجاح', 'success');
-            }}
+            onSelectBackupFile={handleSelectBackupFile}
             onLockLicense={() => {
               clearStoredLicense();
               setLicenseStatus(getStoredLicenseStatus());
@@ -870,6 +1199,132 @@ export default function App() {
           onNotify={notify}
         />
       )}
+
+      {/* Backup Restore Confirmation Modal */}
+      {pendingBackup && (
+        <div className="modal-backdrop" onClick={() => setPendingBackup(null)}>
+          <div className="modal-card" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-head">
+              <h3 style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                <AlertTriangle size={19} color="var(--primary)" />
+                تأكيد استرجاع النسخة الاحتياطية
+              </h3>
+              <button className="icon-square-btn" onClick={() => setPendingBackup(null)}>
+                <X size={17} />
+              </button>
+            </div>
+            <p style={{ fontSize: '0.84rem', color: 'var(--muted)', marginBottom: 12 }}>
+              راجع ملخص الملف قبل الاستبدال. سيتم تنزيل نسخة احتياطية تلقائية من بياناتك الحالية قبل الاسترجاع.
+            </p>
+            <div className="card" style={{ background: 'var(--surface-2)', padding: 12, marginBottom: 14 }}>
+              <div className="stat-row" style={{ padding: '5px 0' }}>
+                <span className="text-muted">اسم المحل</span>
+                <strong>{pendingBackup.summary.shopName}</strong>
+              </div>
+              <div className="stat-row" style={{ padding: '5px 0' }}>
+                <span className="text-muted">عدد الحركات</span>
+                <strong>{pendingBackup.summary.txCount} حركة</strong>
+              </div>
+              <div className="stat-row" style={{ padding: '5px 0' }}>
+                <span className="text-muted">عدد المنتجات</span>
+                <strong>{pendingBackup.summary.productsCount} صنف</strong>
+              </div>
+              <div className="stat-row" style={{ padding: '5px 0' }}>
+                <span className="text-muted">تاريخ آخر حركة</span>
+                <strong>{pendingBackup.summary.lastTxDate}</strong>
+              </div>
+            </div>
+            <div style={{ display: 'flex', gap: 8 }}>
+              <button className="btn btn-primary" style={{ flex: 1 }} onClick={handleConfirmRestoreBackup}>
+                تأكيد الاسترجاع والاستبدال
+              </button>
+              <button className="btn btn-secondary" onClick={() => setPendingBackup(null)}>
+                إلغاء
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Safe Logout Confirmation Modal */}
+      {logoutModal && (() => {
+        const isOfflineUnsynced = !cloudUid && !state.account?.cloud && hasShopData(state);
+        const canConfirmLogout = !isOfflineUnsynced || logoutBackedUp || logoutForceConfirm;
+        return (
+          <div className="modal-backdrop" onClick={() => setLogoutModal(false)}>
+            <div className="modal-card" onClick={(e) => e.stopPropagation()}>
+              <div className="modal-head">
+                <h3 style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                  <AlertTriangle size={19} color={isOfflineUnsynced ? 'var(--red)' : 'var(--primary)'} />
+                  تأكيد الخروج من الحساب
+                </h3>
+                <button className="icon-square-btn" onClick={() => setLogoutModal(false)}>
+                  <X size={17} />
+                </button>
+              </div>
+
+              <p style={{ fontSize: '0.86rem', color: 'var(--muted)', marginBottom: 12, lineHeight: 1.7 }}>
+                الخروج هيمسح <strong style={{ color: 'var(--text)' }}>جلسة الحساب فقط</strong>، وبيانات المحل هتفضل محفوظة على الجهاز ومش هتتمسح.
+              </p>
+
+              {isOfflineUnsynced && (
+                <div
+                  style={{
+                    background: 'var(--danger-bg)',
+                    border: '1px solid rgba(248,113,113,0.45)',
+                    borderRadius: 12,
+                    padding: 12,
+                    marginBottom: 14
+                  }}
+                >
+                  <div style={{ color: 'var(--red)', fontWeight: 800, fontSize: '0.86rem', marginBottom: 8 }}>
+                    تحذير: حسابك أوفلاين ومفيش نسخة سحابية لبيانات المحل ({state.transactions.length} حركة)!
+                  </div>
+                  <p style={{ fontSize: '0.8rem', color: 'var(--muted)', marginBottom: 10 }}>
+                    مسح بيانات المتصفح ممكن يضيع البيانات دي. اعمل نسخة احتياطية الأول أو أكّد الخروج صراحةً:
+                  </p>
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-block"
+                    style={{ marginBottom: 10 }}
+                    onClick={() => {
+                      handleExportBackup();
+                      setLogoutBackedUp(true);
+                    }}
+                  >
+                    <Download size={15} />
+                    {logoutBackedUp ? 'تم حفظ النسخة الاحتياطية ✓' : 'تصدير نسخة احتياطية قبل الخروج'}
+                  </button>
+                  <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: '0.82rem', cursor: 'pointer' }}>
+                    <input
+                      type="checkbox"
+                      checked={logoutForceConfirm}
+                      onChange={(e) => setLogoutForceConfirm(e.target.checked)}
+                    />
+                    <span>أؤكد الخروج بدون نسخة احتياطية حالياً</span>
+                  </label>
+                </div>
+              )}
+
+              <div style={{ display: 'flex', gap: 8 }}>
+                <button
+                  className="btn btn-danger"
+                  style={{ flex: 1, opacity: canConfirmLogout ? 1 : 0.45, cursor: canConfirmLogout ? 'pointer' : 'not-allowed' }}
+                  disabled={!canConfirmLogout}
+                  onClick={handleConfirmLogout}
+                >
+                  تأكيد الخروج من الجلسة
+                </button>
+                <button className="btn btn-secondary" onClick={() => setLogoutModal(false)}>
+                  إلغاء
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
+      {renderSyncConflictModal()}
     </div>
   );
 }
