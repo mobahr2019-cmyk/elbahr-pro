@@ -18,7 +18,7 @@ import {
   writeBatch
 } from 'firebase/firestore';
 import { getFirebaseInstances } from './firebaseSync';
-import { createInitialState, hasShopData } from '../data/accountingEngine';
+import { convertCollectionMoney, createInitialState, hasShopData, MONEY_UNIT } from '../data/accountingEngine';
 import { getOrCreateDeviceCode, getStoredLicenseStatus } from './licensing';
 
 export const SYNC_COLLECTIONS = [
@@ -470,6 +470,7 @@ async function writeMetaSafe(db, uid, metaPayload, clientUpdatedAt, isLegacyPres
       migratedV2: true,
       shopName: metaPayload.shopName || metaPayload.settings?.shopName || 'محلي',
       settings: cleanForFirestore(metaPayload.settings || {}),
+      moneyUnit: MONEY_UNIT,
       license: licenseInfo,
       updatedAt: serverTimestamp(),
       clientUpdatedAt: clientUpdatedAt || Date.now()
@@ -486,6 +487,7 @@ async function writeMetaSafe(db, uid, metaPayload, clientUpdatedAt, isLegacyPres
         migratedV2: true,
         shopName: metaPayload.shopName || metaPayload.settings?.shopName || 'محلي',
         settings: cleanForFirestore(metaPayload.settings || {}),
+        moneyUnit: MONEY_UNIT,
         license: licenseInfo,
         updatedAt: serverTimestamp(),
         clientUpdatedAt: clientUpdatedAt || Date.now()
@@ -626,6 +628,7 @@ export async function flushSyncQueue(uid, onStatus, options = {}) {
             ...cleanForFirestore(item.payload),
             id: item.id,
             deleted: item.op === 'delete' ? true : Boolean(item.payload?.deleted),
+            moneyUnit: MONEY_UNIT,
             updatedAt: serverTimestamp(),
             clientUpdatedAt: item.clientUpdatedAt || Date.now()
           };
@@ -694,7 +697,10 @@ export async function fetchRemoteShopForLogin(uid) {
       const snap = await getDocs(collection(db, 'shops', uid, col));
       const activeList = [];
       snap.forEach((docSnap) => {
-        const d = docSnap.data({ serverTimestamps: 'estimate' });
+        const rawData = docSnap.data({ serverTimestamps: 'estimate' });
+        const d = rawData.moneyUnit !== MONEY_UNIT
+          ? convertCollectionMoney(col, [rawData], 'toMinor')[0]
+          : rawData;
         const ts = recordTimestamp(d);
         if (ts > maxTs) maxTs = ts;
         if (d.deleted) {
@@ -757,6 +763,7 @@ export async function runIdempotentMigrationV2(uid, sourceState, onStatus) {
             id: item.id,
             createdAt: item.createdAt || new Date(ts).toISOString(),
             deleted: Boolean(item.deleted),
+            moneyUnit: MONEY_UNIT,
             updatedAt: serverTimestamp(),
             clientUpdatedAt: ts,
             lastEditorDeviceId: item.lastEditorDeviceId || deviceId
@@ -815,6 +822,7 @@ export async function uploadLocalStateToV2(uid, localState, onStatus) {
           id: item.id,
           createdAt: item.createdAt || new Date(ts).toISOString(),
           deleted: false,
+          moneyUnit: MONEY_UNIT,
           updatedAt: serverTimestamp(),
           clientUpdatedAt: ts,
           lastEditorDeviceId: item.lastEditorDeviceId || deviceId
@@ -854,7 +862,12 @@ export function mergeRemoteCollection(col, localArr, remoteDocs, uid, myDeviceId
   const newConflicts = [];
   let changed = false;
 
-  for (const remoteRaw of remoteDocs) {
+  for (const rawDoc of remoteDocs) {
+    // Documents written before the piastre switch have no unit stamp and hold pounds.
+    // Convert them as they arrive, once; anything already stamped is left alone.
+    const remoteRaw = rawDoc && rawDoc.moneyUnit !== MONEY_UNIT
+      ? convertCollectionMoney(col, [rawDoc], 'toMinor')[0]
+      : rawDoc;
     const id = remoteRaw.id;
     const remoteTs = Number(remoteRaw.clientUpdatedAt) || toEpochMs(remoteRaw.updatedAt) || 0;
     const remote = { ...remoteRaw, id, updatedAt: remoteTs };
@@ -997,6 +1010,7 @@ export function subscribeShopV2(uid, { onCollectionSnapshot, onMetaSnapshot, onC
         const d = snap.data({ serverTimestamps: 'estimate' });
         onMetaSnapshot?.({
           settings: d.settings,
+          moneyUnit: d.moneyUnit,
           migratedV2: Boolean(d.migratedV2),
           updatedAt: recordTimestamp(d)
         });

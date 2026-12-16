@@ -37,6 +37,8 @@ import {
   deleteDamage,
   deleteTransaction,
   formatMoney,
+  MONEY_UNIT,
+  toMinor,
   getTypeMeta,
   hasShopData,
   loadState,
@@ -268,15 +270,24 @@ export default function App() {
           setConflicts(getConflicts());
         }
       },
-      onMetaSnapshot: ({ settings, updatedAt }) => {
+      onMetaSnapshot: ({ settings, moneyUnit, updatedAt }) => {
         if (syncPausedRef.current || !settings) return;
         setState((local) => {
           if (local.account?.uid !== uid && hasShopData(local)) return local;
           if (updatedAt <= (Number(local.updatedAt) || 0)) return local;
           const base = createInitialState();
+          // Settings hold money too (gold price, monthly goal). A document written before
+          // the piastre switch is in pounds; convert it so it does not arrive 100x small.
+          const incoming = moneyUnit === MONEY_UNIT
+            ? settings
+            : {
+                ...settings,
+                goldPricePerGram: settings.goldPricePerGram !== undefined ? toMinor(settings.goldPricePerGram) : settings.goldPricePerGram,
+                monthlyGoal: settings.monthlyGoal !== undefined ? toMinor(settings.monthlyGoal) : settings.monthlyGoal
+              };
           const next = {
             ...local,
-            settings: { ...base.settings, ...local.settings, ...settings }
+            settings: { ...base.settings, ...local.settings, ...incoming }
           };
           try { localStorage.setItem(STORAGE_KEY, JSON.stringify(next)); } catch { /* ignore */ }
           return next;

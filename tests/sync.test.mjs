@@ -702,5 +702,40 @@ resetWorld();
   check('toMinor rounds to whole piastres', toMinor(65.99) === 6599 && toMinor(0.1 + 0.2) === 30);
 }
 
+// ---------------------------------------------------------------- scenario 15
+section('15. old pound documents sync into a migrated shop without mixing units');
+resetWorld();
+{
+  const { migrateStateToPiastres } = await import('../src/data/accountingEngine.js');
+  const { mergeRemoteCollection } = await import('../src/utils/syncEngineV2.js');
+
+  const pounds = {
+    ...createInitialState(),
+    parties: [{ id: 'p1', name: 'عميل', role: 'customer', balance: 200.15, createdAt: new Date().toISOString(), updatedAt: Date.now() }]
+  };
+  const { state: migrated } = migrateStateToPiastres(pounds);
+  check('the local shop is in piastres', migrated.parties[0].balance === 20015, String(migrated.parties[0].balance));
+
+  const legacyDoc = { id: 'p1', name: 'عميل', role: 'customer', balance: 200.15, clientUpdatedAt: Date.now() + 1000 };
+  const first = mergeRemoteCollection('parties', migrated.parties, [legacyDoc], UID, 'DEV');
+  const firstParty = first.mergedList.find((p) => p.id === 'p1');
+  check('an unstamped document is converted once', firstParty.balance === 20015, String(firstParty.balance));
+
+  const stampedDoc = { id: 'p1', name: 'عميل', role: 'customer', balance: 20015, moneyUnit: 'piastres', clientUpdatedAt: Date.now() + 2000 };
+  const second = mergeRemoteCollection('parties', first.mergedList, [stampedDoc], UID, 'DEV');
+  const secondParty = second.mergedList.find((p) => p.id === 'p1');
+  check('a stamped document is not converted again', secondParty.balance === 20015, String(secondParty.balance));
+
+  let local = { ...migrated, account: { username: 't', uid: UID, cloud: true } };
+  const nextRaw = { ...local, parties: [{ ...local.parties[0], balance: 25000 }] };
+  const step = extractRecordMutations(local, nextRaw);
+  local = step.stampedNext;
+  enqueueMutations(UID, step.mutations);
+  await flushSyncQueue(UID, () => {});
+  const cloudParty = __mock.docs.get(`shops/${UID}/parties/p1`);
+  check('written documents carry the unit stamp', cloudParty?.moneyUnit === 'piastres', JSON.stringify(cloudParty?.moneyUnit));
+  check('the written balance is piastres', cloudParty?.balance === 25000, String(cloudParty?.balance));
+}
+
 console.log(`\n${failures === 0 ? 'ALL PASS' : `${failures} FAILING`}`);
 process.exitCode = failures === 0 ? 0 : 1;
