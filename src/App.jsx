@@ -32,6 +32,7 @@ import {
   addTransaction,
   closeCurrentDay,
   computeDashboardStats,
+  computeZakat,
   createInitialState,
   deleteDamage,
   deleteTransaction,
@@ -175,6 +176,19 @@ export default function App() {
     };
     return () => clearInterval(id);
   }, []);
+
+  // Keep the zakat hawl clock honest: start it the first day the shop is above the
+  // nisab, and clear it if the wealth drops below so it starts fresh later.
+  useEffect(() => {
+    const z = computeZakat(stateRef.current);
+    const current = Number(stateRef.current.settings?.zakatHawlStart) || 0;
+    if (z.eligible && !current) {
+      commitState((prev) => ({ ...prev, settings: { ...prev.settings, zakatHawlStart: Date.now() } }));
+    } else if (!z.eligible && current) {
+      commitState((prev) => ({ ...prev, settings: { ...prev.settings, zakatHawlStart: 0 } }));
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [state.updatedAt]);
 
   const refreshQueueCount = (uid = cloudUid) => {
     setPendingSyncCount(getSyncQueue(uid || null).length);

@@ -96,6 +96,15 @@ export default function ReportsZakatView({
             }}
           >
             <div style={{ fontSize: '0.85rem', color: 'var(--muted)' }}>الزكاة المستحقة (2.5%)</div>
+            <div style={{ fontSize: '0.78rem', color: 'var(--muted)', marginTop: 4 }}>
+              {!zakat.eligible
+                ? 'الوعاء أقل من النصاب — مفيش زكاة ولا عدّاد حول'
+                : zakat.hawlComplete
+                  ? 'تم الحول — الزكاة واجبة الآن'
+                  : zakat.hawlStart
+                    ? `الحول بدأ ${new Date(zakat.hawlStart).toLocaleDateString('ar-EG')} — باقي ${zakat.hawlDaysRemaining} يوم`
+                    : 'جاري بدء عدّاد الحول (سنة قمرية)'}
+            </div>
             <div style={{ fontSize: '1.6rem', fontWeight: 800, color: zakat.eligible ? 'var(--green)' : 'var(--muted)' }}>
               {formatMoney(zakat.zakatDue, cur, hide)}
             </div>

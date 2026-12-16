@@ -610,5 +610,33 @@ resetWorld();
   check('roundMoney keeps two decimals', roundMoney(0.1 + 0.2) === 0.3, String(roundMoney(0.1 + 0.2)));
 }
 
+// ---------------------------------------------------------------- scenario 12
+section('12. zakat waits for the hawl');
+resetWorld();
+{
+  const { computeZakat, HAWL_MS } = await import('../src/data/accountingEngine.js');
+  const base = createInitialState();
+  base.settings = { ...base.settings, goldPricePerGram: 4100 };
+  base.vaults = [{ id: 'v_cash_main', name: 'خزنة', type: 'cash', balance: 400000, createdAt: new Date().toISOString() }];
+
+  let z = computeZakat(base);
+  check('above nisab is eligible', z.eligible === true, String(z.zakatBase));
+  check('no hawl yet means nothing due', z.hawlComplete === false && z.zakatDue === 0, JSON.stringify({ complete: z.hawlComplete, due: z.zakatDue }));
+
+  const partial = { ...base, settings: { ...base.settings, zakatHawlStart: Date.now() - 100 * 86400000 } };
+  z = computeZakat(partial);
+  check('a hawl in progress is not due', z.hawlComplete === false && z.zakatDue === 0);
+  check('days remaining are counted', z.hawlDaysRemaining > 200 && z.hawlDaysRemaining < 300, String(z.hawlDaysRemaining));
+
+  const complete = { ...base, settings: { ...base.settings, zakatHawlStart: Date.now() - HAWL_MS - 1000 } };
+  z = computeZakat(complete);
+  check('a completed hawl makes zakat due', z.hawlComplete === true, JSON.stringify({ complete: z.hawlComplete }));
+  check('zakat is 2.5 percent of the base', z.zakatDue === 10000, String(z.zakatDue));
+
+  const poor = { ...base, vaults: [{ id: 'v_cash_main', name: 'خزنة', type: 'cash', balance: 1000, createdAt: new Date().toISOString() }] };
+  z = computeZakat(poor);
+  check('below nisab means nothing due even with a clock', z.eligible === false && z.zakatDue === 0);
+}
+
 console.log(`\n${failures === 0 ? 'ALL PASS' : `${failures} FAILING`}`);
 process.exitCode = failures === 0 ? 0 : 1;

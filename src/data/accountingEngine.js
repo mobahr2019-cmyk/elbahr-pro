@@ -2,6 +2,9 @@
 
 export const STORAGE_KEY = 'hesabati_pro_data_v1';
 
+// A lunar year in milliseconds. Zakat on wealth needs a full hawl above the nisab.
+export const HAWL_MS = 354 * 24 * 60 * 60 * 1000;
+
 export function uid(prefix = 'id') {
   return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
 }
@@ -673,20 +676,34 @@ export function computeZakat(state) {
 
   const zakatBase = roundMoney(Math.max(0, totalCash + totalBanks + stockBuyValue + customerReceivables - supplierPayables));
   const goldPrice = Number(state.settings?.goldPricePerGram) || 4100;
-  const nisab = goldPrice * 85;
+  const nisab = roundMoney(goldPrice * 85);
   const eligible = zakatBase >= nisab;
-  const zakatDue = eligible ? roundMoney(zakatBase * 0.025) : 0;
+
+  // The hawl: zakat falls due only after a full lunar year of holding wealth above the
+  // nisab. The clock starts the day the shop first crosses the nisab and is kept in the
+  // settings; if the wealth drops below it, the clock clears and starts again later.
+  const hawlStart = Number(state.settings?.zakatHawlStart) || 0;
+  const hawlDueAt = hawlStart ? hawlStart + HAWL_MS : 0;
+  const hawlComplete = eligible && hawlStart > 0 && Date.now() >= hawlDueAt;
+  const hawlDaysRemaining = eligible && hawlStart > 0 && !hawlComplete
+    ? Math.max(0, Math.ceil((hawlDueAt - Date.now()) / (24 * 60 * 60 * 1000)))
+    : 0;
+  const zakatDue = hawlComplete ? roundMoney(zakatBase * 0.025) : 0;
 
   return {
-    totalCash,
-    totalBanks,
-    stockBuyValue,
-    customerReceivables,
-    supplierPayables,
+    totalCash: roundMoney(totalCash),
+    totalBanks: roundMoney(totalBanks),
+    stockBuyValue: roundMoney(stockBuyValue),
+    customerReceivables: roundMoney(customerReceivables),
+    supplierPayables: roundMoney(supplierPayables),
     zakatBase,
     goldPrice,
     nisab,
     eligible,
+    hawlStart,
+    hawlDueAt,
+    hawlComplete,
+    hawlDaysRemaining,
     zakatDue
   };
 }
