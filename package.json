@@ -6,7 +6,8 @@
   "scripts": {
     "dev": "vite --host",
     "build": "vite build",
-    "preview": "vite preview --host"
+    "preview": "vite preview --host",
+    "test:sync": "node --import ./tests/register-hooks.mjs tests/sync.test.mjs"
   },
   "dependencies": {
     "firebase": "^11.4.0",

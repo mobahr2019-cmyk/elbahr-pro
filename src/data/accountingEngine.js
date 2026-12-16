@@ -82,16 +82,59 @@ export function saveState(state, preserveUpdatedAt = false) {
   return next;
 }
 
+// Defaults that a brand-new shop ships with. A shop is only "empty" while every one
+// of these is still exactly as it came out of the box.
+let shopDefaultsCache = null;
+function shopDefaults() {
+  if (!shopDefaultsCache) {
+    const base = createInitialState();
+    shopDefaultsCache = {
+      shopName: base.settings.shopName,
+      currency: base.settings.currency,
+      monthlyGoal: Number(base.settings.monthlyGoal) || 0,
+      vaultIds: base.vaults.map((v) => v.id),
+      vaultNames: Object.fromEntries(base.vaults.map((v) => [v.id, v.name])),
+      employeeIds: base.employees.map((e) => e.id)
+    };
+  }
+  return shopDefaultsCache;
+}
+
+// True when the shop holds anything the owner put there or changed on purpose.
+// Records and money are the obvious cases; the rest are edits that leave no record
+// behind (a renamed shop, a fourth vault at zero, a different currency, a monthly
+// goal, an added employee). Missing any of them let a login silently replace a real
+// shop with the cloud copy, so they count as data here.
 export function hasShopData(state) {
   if (!state || typeof state !== 'object') return false;
-  return (
+  if (
     (Array.isArray(state.transactions) && state.transactions.length > 0) ||
     (Array.isArray(state.products) && state.products.length > 0) ||
     (Array.isArray(state.parties) && state.parties.length > 0) ||
     (Array.isArray(state.damages) && state.damages.length > 0) ||
-    (Array.isArray(state.batches) && state.batches.length > 0) ||
-    (Array.isArray(state.vaults) && state.vaults.some((v) => Number(v.balance) > 0))
-  );
+    (Array.isArray(state.batches) && state.batches.length > 0)
+  ) {
+    return true;
+  }
+
+  const defaults = shopDefaults();
+
+  const vaults = Array.isArray(state.vaults) ? state.vaults : [];
+  if (vaults.some((v) => Number(v.balance) > 0)) return true;
+  if (vaults.some((v) => !defaults.vaultIds.includes(v.id))) return true;
+  if (vaults.some((v) => defaults.vaultNames[v.id] !== undefined && String(v.name || '') !== defaults.vaultNames[v.id])) {
+    return true;
+  }
+
+  const settings = state.settings || {};
+  if (settings.shopName && String(settings.shopName) !== defaults.shopName) return true;
+  if (settings.currency && String(settings.currency) !== defaults.currency) return true;
+  if (Number(settings.monthlyGoal) > 0 && Number(settings.monthlyGoal) !== defaults.monthlyGoal) return true;
+
+  const employees = Array.isArray(state.employees) ? state.employees : [];
+  if (employees.some((e) => !defaults.employeeIds.includes(e.id))) return true;
+
+  return false;
 }
 
 export function validateBackupPayload(raw) {

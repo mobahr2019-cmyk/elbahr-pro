@@ -73,19 +73,54 @@ export function toEpochMs(val) {
   return Number.isNaN(parsed) ? 0 : parsed;
 }
 
-function stripTransientFields(rec) {
-  if (!rec || typeof rec !== 'object') return {};
-  const out = {};
-  for (const [k, v] of Object.entries(rec)) {
-    if (v === undefined) continue;
-    if (k === 'updatedAt' || k === 'clientUpdatedAt' || k === 'baseUpdatedAt' || k === 'lastEditorDeviceId') continue;
-    out[k] = v;
+// Fields that describe WHEN and BY WHOM a record was written, never WHAT it says.
+const TRANSIENT_FIELDS = new Set(['updatedAt', 'clientUpdatedAt', 'baseUpdatedAt', 'lastEditorDeviceId']);
+
+// Canonical form of a record payload: keys sorted, undefined and non-finite numbers
+// dropped, Firestore Timestamps turned into epoch ms. Two records with the same
+// content always produce the same canonical form, whatever order their keys arrived
+// in. Firestore returns document fields sorted by name while a local record keeps
+// insertion order, so a raw JSON.stringify comparison reports a difference for every
+// single write — that was the source of the phantom conflict entries.
+function canonicalPayload(value) {
+  if (value === null || value === undefined) return null;
+  if (Array.isArray(value)) return value.map(canonicalPayload);
+  if (typeof value === 'object') {
+    if (typeof value.toMillis === 'function') return value.toMillis();
+    if (typeof value.seconds === 'number') {
+      return value.seconds * 1000 + Math.floor((value.nanoseconds || 0) / 1e6);
+    }
+    const out = {};
+    for (const key of Object.keys(value).sort()) {
+      if (TRANSIENT_FIELDS.has(key)) continue;
+      if (value[key] === undefined) continue;
+      out[key] = canonicalPayload(value[key]);
+    }
+    return out;
   }
-  return out;
+  if (typeof value === 'number' && !Number.isFinite(value)) return null;
+  return value;
+}
+
+// Content signature of one record. A missing `deleted` flag and an explicit
+// `deleted: false` mean the same thing, so they share a signature.
+export function recordSignature(record) {
+  const canonical = canonicalPayload(record || {});
+  if (canonical && typeof canonical === 'object' && !Array.isArray(canonical) && !canonical.deleted) {
+    delete canonical.deleted;
+  }
+  return JSON.stringify(canonical);
 }
 
 export function recordsDiffer(a, b) {
-  return JSON.stringify(stripTransientFields(a)) !== JSON.stringify(stripTransientFields(b));
+  return recordSignature(a) !== recordSignature(b);
+}
+
+// A conflict entry is only meaningful when the two versions really say different
+// things. Entries where winner and loser carry the same payload are noise.
+export function isPhantomConflict(entry) {
+  if (!entry || typeof entry !== 'object') return true;
+  return recordSignature(entry.winner) === recordSignature(entry.loser);
 }
 
 function cleanForFirestore(obj) {
@@ -117,19 +152,25 @@ export function markTombstone(col, id, updatedAt = Date.now()) {
 
 // --- Conflicts Log (Archived older versions for Owner review — local + cloud mirrored) ---
 export function getConflicts() {
-  return readJson(CONFLICTS_KEY, []);
+  const list = readJson(CONFLICTS_KEY, []);
+  if (!Array.isArray(list) || list.length === 0) return [];
+  // Drop entries left behind by the old comparison (identical winner and loser)
+  const clean = list.filter((entry) => !isPhantomConflict(entry));
+  if (clean.length !== list.length) writeJson(CONFLICTS_KEY, clean);
+  return clean;
 }
 
 export function addConflictEntry(entry, uid = null) {
+  if (isPhantomConflict(entry)) return getConflicts();
   const list = getConflicts();
-  const winSig = JSON.stringify(stripTransientFields(entry.winner));
-  const loseSig = JSON.stringify(stripTransientFields(entry.loser));
+  const winSig = recordSignature(entry.winner);
+  const loseSig = recordSignature(entry.loser);
   const dup = list.some(
     (c) =>
       c.col === entry.col &&
       c.recordId === entry.recordId &&
-      JSON.stringify(stripTransientFields(c.winner)) === winSig &&
-      JSON.stringify(stripTransientFields(c.loser)) === loseSig
+      recordSignature(c.winner) === winSig &&
+      recordSignature(c.loser) === loseSig
   );
   if (dup) return list;
   const next = [entry, ...list].slice(0, 50);
@@ -163,15 +204,32 @@ export function dismissConflictEntry(conflictId, uid = null) {
   return next;
 }
 
-export function mergeRemoteConflicts(remoteConflicts) {
+export function mergeRemoteConflicts(remoteConflicts, uid = null) {
   const local = getConflicts();
   const map = new Map(local.map((c) => [c.id, c]));
-  for (const rc of remoteConflicts) {
-    if (rc.resolved) {
+  const phantomIds = [];
+  for (const rc of remoteConflicts || []) {
+    if (!rc || !rc.id) continue;
+    const phantom = !rc.resolved && isPhantomConflict(rc);
+    if (phantom) phantomIds.push(rc.id);
+    if (rc.resolved || phantom) {
       map.delete(rc.id);
     } else if (!map.has(rc.id)) {
       map.set(rc.id, rc);
     }
+  }
+  // Retire phantom entries in the cloud too, so they stop coming back on every load
+  if (uid && phantomIds.length) {
+    try {
+      const { db } = getFirebaseInstances();
+      for (const id of phantomIds) {
+        setDoc(
+          doc(db, 'shops', uid, 'conflicts', id),
+          { resolved: true, updatedAt: serverTimestamp() },
+          { merge: true }
+        ).catch(() => {});
+      }
+    } catch { /* ignore */ }
   }
   const merged = Array.from(map.values())
     .sort((a, b) => String(b.detectedAt || '').localeCompare(String(a.detectedAt || '')))
@@ -912,7 +970,7 @@ export function subscribeShopV2(uid, { onCollectionSnapshot, onMetaSnapshot, onC
     (qSnap) => {
       const remoteConfs = [];
       qSnap.forEach((ds) => remoteConfs.push({ ...ds.data(), id: ds.id }));
-      const merged = mergeRemoteConflicts(remoteConfs);
+      const merged = mergeRemoteConflicts(remoteConfs, uid);
       onConflictsSnapshot?.(merged);
     },
     () => {}
