@@ -523,5 +523,48 @@ resetWorld();
   check('only the genuine conflict document is left', remaining.length === 1 && remaining[0].endsWith('conf_genuine'), remaining.join(','));
 }
 
+// ---------------------------------------------------------------- scenario 10
+section('10. signed offline licence codes verify without a network');
+resetWorld();
+{
+  const { generateKeyPairSync, sign } = await import('node:crypto');
+  const { verifyLicenceToken, activateWithToken, getStoredLicenseStatus } = await import('../src/utils/licensing.js');
+  const { LICENCE_PUBLIC_KEY_JWK: shippedKey } = await import('../src/utils/licenceKey.js');
+  const { privateKey, publicKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' });
+  const publicJwk = publicKey.export({ format: 'jwk' });
+
+  const makeToken = (payload) => {
+    const body = Buffer.from(JSON.stringify(payload)).toString('base64url');
+    const signature = sign('sha256', Buffer.from(`v1.${body}`), { key: privateKey, dsaEncoding: 'ieee-p1363' });
+    return `v1.${body}.${signature.toString('base64url')}`;
+  };
+
+  const code = getOrCreateDeviceCode();
+  const good = makeToken({ d: code, p: '1M', e: Date.now() + 30 * 86400000, i: Date.now() });
+
+  let res = await verifyLicenceToken(good, code, publicJwk);
+  check('a properly signed code verifies', res.valid === true, res.error);
+
+  res = await verifyLicenceToken(good, 'AAAA-BBBB-CCCC-DDDD', publicJwk);
+  check('a code for another device is refused', res.valid === false);
+
+  res = await verifyLicenceToken(makeToken({ d: code, p: '1M', e: Date.now() - 1000 }), code, publicJwk);
+  check('an expired code is refused', res.valid === false && /صلاحية/.test(res.error || ''), res.error);
+
+  const tampered = good.replace(/.$/, (c) => (c === 'A' ? 'B' : 'A'));
+  res = await verifyLicenceToken(tampered, code, publicJwk);
+  check('a tampered signature is refused', res.valid === false, res.error);
+
+  res = await verifyLicenceToken(good, code, shippedKey);
+  check('a code signed with a different key is refused', res.valid === false, res.error);
+
+  __mock.setFailReads(true);
+  const activation = await activateWithToken(good, publicJwk);
+  check('activating offline with a signed code works', activation.valid === true, activation.error);
+  const status = getStoredLicenseStatus();
+  check('the offline licence is active with no network', status.active === true && status.source === 'token', JSON.stringify(status.reason));
+  __mock.setFailReads(false);
+}
+
 console.log(`\n${failures === 0 ? 'ALL PASS' : `${failures} FAILING`}`);
 process.exitCode = failures === 0 ? 0 : 1;

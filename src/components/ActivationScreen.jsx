@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Copy, MessageCircle, ShieldCheck, RefreshCw, Check, WifiOff } from 'lucide-react';
 import {
+  activateWithToken,
   describeLicenceProblem,
   getOrCreateDeviceCode,
   getSupportConfig,
@@ -14,6 +15,8 @@ export default function ActivationScreen({ reason, onActivated, onNotify }) {
   const support = getSupportConfig();
   const [status, setStatus] = useState({ checking: false, message: '', kind: 'info' });
   const [copied, setCopied] = useState(false);
+  const [tokenInput, setTokenInput] = useState('');
+  const [tokenBusy, setTokenBusy] = useState(false);
   const timerRef = useRef(null);
 
   const check = async ({ quiet = false } = {}) => {
@@ -43,6 +46,25 @@ export default function ActivationScreen({ reason, onActivated, onNotify }) {
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  const handleToken = async (event) => {
+    event.preventDefault();
+    if (!tokenInput.trim()) {
+      setStatus({ checking: false, message: 'الصق كود التفعيل أولاً', kind: 'warn' });
+      return;
+    }
+    setTokenBusy(true);
+    const result = await activateWithToken(tokenInput);
+    setTokenBusy(false);
+    if (!result.valid) {
+      setStatus({ checking: false, message: result.error || 'كود التفعيل غير صحيح', kind: 'warn' });
+      return;
+    }
+    setTokenInput('');
+    setStatus({ checking: false, message: 'تم التفعيل بكود المطور', kind: 'success' });
+    onNotify?.('تم تفعيل البرنامج بكود المطور', 'success');
+    onActivated?.(result.status);
+  };
 
   const handleCopy = async () => {
     try {
@@ -114,6 +136,33 @@ export default function ActivationScreen({ reason, onActivated, onNotify }) {
         >
           <RefreshCw size={16} /> {status.checking ? 'جاري التحقق...' : 'تحقق من التفعيل الآن'}
         </button>
+
+        <form onSubmit={handleToken} style={{ marginBottom: 12 }}>
+          <label style={{ display: 'block', fontSize: '0.82rem', color: 'var(--muted)', marginBottom: 6 }}>
+            عندك كود تفعيل من المطور؟ الصقه هنا (يشتغل من غير إنترنت)
+          </label>
+          <textarea
+            dir="ltr"
+            rows={3}
+            value={tokenInput}
+            onChange={(event) => setTokenInput(event.target.value)}
+            placeholder="v1...."
+            style={{
+              width: '100%',
+              boxSizing: 'border-box',
+              fontFamily: 'monospace',
+              fontSize: '0.8rem',
+              borderRadius: 10,
+              padding: 10,
+              background: 'var(--surface-2, rgba(255,255,255,0.04))',
+              color: 'inherit',
+              border: '1px solid var(--border, rgba(255,255,255,0.12))'
+            }}
+          />
+          <button className="btn btn-primary btn-block" type="submit" disabled={tokenBusy} style={{ marginTop: 8 }}>
+            <ShieldCheck size={16} /> {tokenBusy ? 'جاري التحقق...' : 'تفعيل بالكود'}
+          </button>
+        </form>
 
         {status.message ? (
           <div

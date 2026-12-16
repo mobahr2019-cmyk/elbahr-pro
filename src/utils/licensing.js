@@ -13,10 +13,13 @@
 
 import { getFirebaseInstances } from './firebaseSync';
 import { doc, getDoc } from 'firebase/firestore';
+import { LICENCE_PUBLIC_KEY_JWK, LICENCE_TOKEN_VERSION } from './licenceKey';
 
 const ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const DEVICE_CODE_KEY = 'hp_device_code_v1';
 const LICENSE_CACHE_KEY = 'hp_license_v2';
+const LICENSE_TOKEN_KEY = 'hp_license_token_v1';
+const LICENSE_TOKEN_PAYLOAD_KEY = 'hp_license_token_payload_v1';
 const LAST_SEEN_KEY = 'hp_last_seen_ts_v1';
 
 export const DEFAULT_DEVELOPER_NAME = 'محمد البحر';
@@ -80,6 +83,86 @@ export function getEffectiveNow() {
   return now;
 }
 
+// --- Signed offline licence tokens -------------------------------------
+// The owner tool signs a small payload with the private key; the app verifies it here
+// with the public key. No network, no secret in the bundle. Format:
+//   v1.<base64url(payload json)>.<base64url(signature)>
+
+function b64urlToBytes(value) {
+  const padded = value.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - (value.length % 4)) % 4);
+  const binary = atob(padded);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
+  return bytes;
+}
+
+function bytesToB64url(bytes) {
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += 1) binary += String.fromCharCode(bytes[i]);
+  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+async function verifyTokenSignature(payloadB64, signatureB64, publicKeyJwk = LICENCE_PUBLIC_KEY_JWK) {
+  if (typeof crypto === 'undefined' || !crypto.subtle) return false;
+  const key = await crypto.subtle.importKey(
+    'jwk',
+    publicKeyJwk,
+    { name: 'ECDSA', namedCurve: 'P-256' },
+    false,
+    ['verify']
+  );
+  const data = new TextEncoder().encode(`${LICENCE_TOKEN_VERSION}.${payloadB64}`);
+  return crypto.subtle.verify({ name: 'ECDSA', hash: 'SHA-256' }, key, b64urlToBytes(signatureB64), data);
+}
+
+export async function verifyLicenceToken(token, deviceCode, publicKeyJwk = LICENCE_PUBLIC_KEY_JWK) {
+  const clean = String(token || '').trim().replace(/\s+/g, '');
+  const parts = clean.split('.');
+  if (parts.length !== 3 || parts[0] !== LICENCE_TOKEN_VERSION) {
+    return { valid: false, error: 'صيغة كود التفعيل غير صحيحة' };
+  }
+  let payload;
+  try {
+    payload = JSON.parse(new TextDecoder().decode(b64urlToBytes(parts[1])));
+  } catch {
+    return { valid: false, error: 'كود التفعيل تالف' };
+  }
+  const signatureOk = await verifyTokenSignature(parts[1], parts[2], publicKeyJwk).catch(() => false);
+  if (!signatureOk) return { valid: false, error: 'كود التفعيل غير موقّع من المطور' };
+  if (normalizeDeviceCode(payload.d) !== normalizeDeviceCode(deviceCode)) {
+    return { valid: false, error: 'كود التفعيل مش بتاع الجهاز ده' };
+  }
+  const expiresAt = Number(payload.e) || 0;
+  if (expiresAt && Date.now() >= expiresAt) {
+    return { valid: false, error: 'انتهت صلاحية كود التفعيل — اطلب كود جديد' };
+  }
+  return { valid: true, payload };
+}
+
+export function getStoredLicenceToken() {
+  return localStorage.getItem(LICENSE_TOKEN_KEY) || '';
+}
+
+function readTokenPayload() {
+  try {
+    const raw = localStorage.getItem(LICENSE_TOKEN_PAYLOAD_KEY);
+    return raw ? JSON.parse(raw) : null;
+  } catch {
+    return null;
+  }
+}
+
+// Activation by a code the owner signed, with no network involved.
+export async function activateWithToken(token, publicKeyJwk = LICENCE_PUBLIC_KEY_JWK) {
+  const deviceCode = getOrCreateDeviceCode();
+  const result = await verifyLicenceToken(token, deviceCode, publicKeyJwk);
+  if (!result.valid) return result;
+  localStorage.setItem(LICENSE_TOKEN_KEY, String(token).trim());
+  localStorage.setItem(LICENSE_TOKEN_PAYLOAD_KEY, JSON.stringify(result.payload));
+  localStorage.removeItem(LICENSE_CACHE_KEY);
+  return { valid: true, status: getStoredLicenseStatus() };
+}
+
 function readCache() {
   try {
     const raw = localStorage.getItem(LICENSE_CACHE_KEY);
@@ -103,12 +186,41 @@ function graceFor(cached) {
   return cached?.expiresAt ? GRACE_MS : GRACE_PERMANENT_MS;
 }
 
+// A licence held as a signed code, usable with no network at all. The signature was
+// checked when it was entered and is re-checked on every online refresh, so a tampered
+// payload only survives until the device next reaches the server.
+function tokenLicenceFor(deviceCode) {
+  const payload = readTokenPayload();
+  if (!payload) return null;
+  if (normalizeDeviceCode(payload.d) !== normalizeDeviceCode(deviceCode)) return null;
+  const now = getEffectiveNow();
+  const expiresAt = Number(payload.e) || 0;
+  if (expiresAt && now >= expiresAt) return null;
+  return {
+    active: true,
+    reason: 'active',
+    deviceCode,
+    source: 'token',
+    license: {
+      plan: payload.p || 'PM',
+      planLabel: PLAN_LABELS[payload.p] || PLAN_LABELS.PM,
+      expiresAt,
+      issuedAt: Number(payload.i) || 0,
+      checkedAt: Number(payload.i) || 0,
+      shopName: payload.s || ''
+    },
+    cached: null
+  };
+}
+
 // What the app can say without the network. This is the function the UI gates on.
 export function getStoredLicenseStatus() {
   const deviceCode = getOrCreateDeviceCode();
   const cached = readCache();
 
   if (!cached || cached.deviceCode !== deviceCode) {
+    const tokenLicense = tokenLicenceFor(deviceCode);
+    if (tokenLicense) return tokenLicense;
     return { active: false, reason: 'not_activated', deviceCode, license: null, cached: null };
   }
 
@@ -126,10 +238,14 @@ export function getStoredLicenseStatus() {
     return { active: false, reason: 'revoked', deviceCode, license, cached };
   }
   if (license.expiresAt && now >= license.expiresAt) {
+    const tokenLicense = tokenLicenceFor(deviceCode);
+    if (tokenLicense) return tokenLicense;
     return { active: false, reason: 'expired', deviceCode, license, cached };
   }
   const offlineDeadline = license.checkedAt + graceFor(license);
   if (now > offlineDeadline) {
+    const tokenLicense = tokenLicenceFor(deviceCode);
+    if (tokenLicense) return tokenLicense;
     return { active: false, reason: 'needs_connection', deviceCode, license, cached };
   }
 
@@ -165,6 +281,8 @@ export async function refreshLicense() {
     const snap = await getDoc(doc(db, 'licenses', deviceCode));
     if (!snap.exists()) {
       localStorage.removeItem(LICENSE_CACHE_KEY);
+      // No server document: a signed code, if present, still governs.
+      if (readTokenPayload()) return { ...getStoredLicenseStatus(), checked: true };
       return {
         active: false,
         reason: 'not_found',
@@ -174,7 +292,13 @@ export async function refreshLicense() {
         checked: true
       };
     }
-    applyLicenceDoc(deviceCode, snap.data());
+    const data = snap.data();
+    applyLicenceDoc(deviceCode, data);
+    if (data?.status === 'revoked') {
+      // Revocation beats any signed code the device is holding.
+      localStorage.removeItem(LICENSE_TOKEN_KEY);
+      localStorage.removeItem(LICENSE_TOKEN_PAYLOAD_KEY);
+    }
     return { ...getStoredLicenseStatus(), checked: true };
   } catch (err) {
     const status = getStoredLicenseStatus();
@@ -189,6 +313,8 @@ export async function refreshLicense() {
 
 export function clearStoredLicense() {
   localStorage.removeItem(LICENSE_CACHE_KEY);
+  localStorage.removeItem(LICENSE_TOKEN_KEY);
+  localStorage.removeItem(LICENSE_TOKEN_PAYLOAD_KEY);
 }
 
 export function formatExpiryArabic(expiresAt) {
