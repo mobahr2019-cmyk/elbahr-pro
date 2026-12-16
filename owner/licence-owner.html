@@ -36,7 +36,11 @@
       <div><label>البريد الإلكتروني</label><input id="email" type="email" autocomplete="username" /></div>
       <div><label>كلمة المرور</label><input id="password" type="password" autocomplete="current-password" /></div>
     </div>
-    <button id="signIn">دخول</button>
+    <div style="display:flex;gap:10px;flex-wrap:wrap">
+      <button id="signIn">دخول</button>
+      <button class="ghost" id="signUp">إنشاء حساب مالك جديد</button>
+    </div>
+    <div class="msg muted">الحساب ده مستقل عن حساب المحل: بريد إلكتروني وكلمة مرور تختارهم أنت، ولا علاقة له بأسماء المستخدمين جوه البرنامج.</div>
     <div class="msg" id="loginMsg"></div>
   </div>
 
@@ -86,7 +90,7 @@
 <script type="module">
 import { initializeApp } from 'https://www.gstatic.com/firebasejs/11.4.0/firebase-app.js';
 import {
-  getAuth, signInWithEmailAndPassword, signOut, onAuthStateChanged
+  getAuth, signInWithEmailAndPassword, createUserWithEmailAndPassword, signOut, onAuthStateChanged
 } from 'https://www.gstatic.com/firebasejs/11.4.0/firebase-auth.js';
 import {
   getFirestore, doc, getDoc, setDoc, collection, getDocs, query, orderBy
@@ -122,6 +126,21 @@ $('signIn').onclick = async () => {
     await signInWithEmailAndPassword(auth, $('email').value.trim(), $('password').value);
   } catch (err) {
     say('loginMsg', `فشل الدخول: ${err.code || err.message}`, 'err');
+  }
+};
+
+$('signUp').onclick = async () => {
+  const email = $('email').value.trim();
+  const password = $('password').value;
+  if (!email || password.length < 8) {
+    say('loginMsg', 'اكتب بريد إلكتروني وكلمة مرور 8 حروف على الأقل.', 'err');
+    return;
+  }
+  say('loginMsg', 'جاري إنشاء الحساب...');
+  try {
+    await createUserWithEmailAndPassword(auth, email, password);
+  } catch (err) {
+    say('loginMsg', `تعذر إنشاء الحساب: ${err.code || err.message}`, 'err');
   }
 };
 
