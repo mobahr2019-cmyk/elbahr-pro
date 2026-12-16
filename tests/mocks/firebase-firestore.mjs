@@ -133,6 +133,15 @@ export function setDoc(ref, data, options = {}) {
   return Promise.resolve();
 }
 
+export function deleteDoc(ref) {
+  if (failWrites) {
+    return Promise.reject(Object.assign(new Error('network unavailable'), { code: 'unavailable' }));
+  }
+  docs.delete(ref.path);
+  emitForWrite(ref.path);
+  return Promise.resolve();
+}
+
 export function writeBatch() {
   const ops = [];
   return {

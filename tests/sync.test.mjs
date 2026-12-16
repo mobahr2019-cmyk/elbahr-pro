@@ -481,5 +481,47 @@ resetWorld();
   check('the day-close batch reached the cloud once', batchDocs.length === 1 && __mock.writesTo(batchDocs[0]) === 1, batchDocs.join(','));
 }
 
+// ---------------------------------------------------------------- scenario 9
+section('9. the cloud conflict collection is actually cleaned, not just hidden');
+resetWorld();
+{
+  const { purgeNoiseConflicts } = await import('../src/utils/syncEngineV2.js');
+  const { setDoc } = await import('./mocks/firebase-firestore.mjs');
+  getConflicts();
+
+  const stale = {
+    id: 'conf_stale',
+    col: 'transactions',
+    recordId: 'tx_old',
+    detectedAt: new Date(Date.now() - 3 * 86400000).toISOString(),
+    winner: { id: 'tx_old', amount: 0.1 },
+    loser: { id: 'tx_old', amount: 0.2 }
+  };
+  const phantom = {
+    id: 'conf_phantom',
+    col: 'transactions',
+    recordId: 'tx_same',
+    detectedAt: new Date(Date.now() + 1000).toISOString(),
+    winner: { id: 'tx_same', amount: 0.1 },
+    loser: { id: 'tx_same', amount: 0.1 }
+  };
+  const genuine = {
+    id: 'conf_genuine',
+    col: 'transactions',
+    recordId: 'tx_real',
+    detectedAt: new Date(Date.now() + 1000).toISOString(),
+    winner: { id: 'tx_real', amount: 5 },
+    loser: { id: 'tx_real', amount: 9 }
+  };
+  for (const entry of [stale, phantom, genuine]) {
+    await setDoc({ path: `shops/${UID}/conflicts/${entry.id}` }, entry);
+  }
+
+  const result = await purgeNoiseConflicts(UID);
+  const remaining = __mock.dumpPaths().filter((p) => p.includes(`/conflicts/`));
+  check('two noise documents were deleted from the cloud', result.deleted === 2, `deleted ${result.deleted}`);
+  check('only the genuine conflict document is left', remaining.length === 1 && remaining[0].endsWith('conf_genuine'), remaining.join(','));
+}
+
 console.log(`\n${failures === 0 ? 'ALL PASS' : `${failures} FAILING`}`);
 process.exitCode = failures === 0 ? 0 : 1;
