@@ -1132,7 +1132,8 @@ export default function App() {
               </div>
             </section>
 
-            {/* Monthly Goal */}
+            {/* Monthly Goal — it is measured on profit, so a seller does not see it */}
+            {allow('view_profit') ? (
             <section className="goal-card">
               <div className="goal-top">
                 <span style={{ fontWeight: 700 }}>هدف الشهر</span>
@@ -1178,6 +1179,7 @@ export default function App() {
                 <div className="progress-fill" style={{ width: `${goalPct}%` }} />
               </div>
             </section>
+            ) : null}
 
             {/* Employee Quick Incoming / Outgoing Actions */}
             <section className="actions-grid">
