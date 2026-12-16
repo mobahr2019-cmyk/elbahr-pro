@@ -15,7 +15,7 @@ import {
 
 const FILTERS = [{ id: 'all', label: 'الكل' }, ...REPAIR_STATUSES];
 
-export default function RepairDeskView({ state, onCommit, onNotify }) {
+export default function RepairDeskView({ state, onCommit, onNotify, canDeliver = true, canCancel = true }) {
   const cur = state.settings?.currency || 'ج.م';
   const hide = Boolean(state.settings?.hideAmounts);
   const [filter, setFilter] = useState('all');
@@ -276,16 +276,18 @@ export default function RepairDeskView({ state, onCommit, onNotify }) {
                     <button type="button" className="btn btn-success" onClick={() => changeStatus(repair, 'ready')}>
                       <Check size={14} /> جاهز
                     </button>
-                    <button
-                      type="button"
-                      className="btn btn-secondary"
-                      onClick={() => {
-                        setDelivering(repair);
-                        setDeliveryVault(state.vaults[0]?.id || '');
-                      }}
-                    >
-                      تم التسليم
-                    </button>
+                    {canDeliver ? (
+                      <button
+                        type="button"
+                        className="btn btn-secondary"
+                        onClick={() => {
+                          setDelivering(repair);
+                          setDeliveryVault(state.vaults[0]?.id || '');
+                        }}
+                      >
+                        تم التسليم
+                      </button>
+                    ) : null}
                   </>
                 ) : null}
                 <button type="button" className="btn btn-success" onClick={() => sendWhatsApp(repair)}>
@@ -294,7 +296,7 @@ export default function RepairDeskView({ state, onCommit, onNotify }) {
                 <a className="btn btn-secondary" href={`tel:${repair.customerPhone}`} style={{ textDecoration: 'none' }}>
                   <Phone size={14} /> اتصال
                 </a>
-                {repair.status !== 'delivered' && repair.status !== 'canceled' ? (
+                {canCancel && repair.status !== 'delivered' && repair.status !== 'canceled' ? (
                   <button type="button" className="btn btn-danger" onClick={() => cancel(repair)}>
                     <X size={14} /> إلغاء
                   </button>

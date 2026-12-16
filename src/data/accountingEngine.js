@@ -1031,6 +1031,84 @@ export function dayCloseReportText(state, batch) {
   return out.join('\n');
 }
 
+// --- Users and permissions -------------------------------------------------
+// The shop's people are its employees; what each of them may do is decided here, once,
+// so the same answer holds on every screen.
+export const USER_ROLES = [
+  { id: 'owner', label: 'صاحب المحل', note: 'كل حاجة' },
+  { id: 'manager', label: 'مشرف', note: 'كل حاجة ما عدا المستخدمين والإعدادات والنسخ الاحتياطي' },
+  { id: 'seller', label: 'بائع', note: 'بيع وصيانة ومصروفات — بدون حذف ولا تقارير ولا أرباح' }
+];
+
+export const CAPABILITIES = {
+  owner: [
+    'sales', 'expenses', 'repairs', 'cancel_repair', 'delete_movements', 'close_day',
+    'view_reports', 'view_profit', 'manage_stock', 'manage_users', 'settings', 'backup'
+  ],
+  manager: [
+    'sales', 'expenses', 'repairs', 'cancel_repair', 'delete_movements', 'close_day',
+    'view_reports', 'view_profit', 'manage_stock'
+  ],
+  seller: ['sales', 'expenses', 'repairs']
+};
+
+export function roleLabel(roleId) {
+  return USER_ROLES.find((r) => r.id === roleId)?.label || roleId || '';
+}
+
+export function can(roleId, capability) {
+  return (CAPABILITIES[roleId] || []).includes(capability);
+}
+
+// A shop that has not set roles yet keeps working exactly as before: the first employee,
+// the one the app was created with, is the owner and everybody else is a seller.
+export function resolveAccessRole(state, employee) {
+  if (employee?.accessRole && CAPABILITIES[employee.accessRole]) return employee.accessRole;
+  const first = (state?.employees || [])[0];
+  if (employee && first && employee.id === first.id) return 'owner';
+  if (employee?.id === 'emp_owner') return 'owner';
+  return 'seller';
+}
+
+// Only the owner hands out access. A seller cannot promote himself.
+export function setEmployeeAccess(state, employeeId, { accessRole, pinHash, pinSalt, active } = {}, actorRole = 'owner') {
+  if (!can(actorRole, 'manage_users')) throw new Error('مش من حقك تغيّر صلاحيات المستخدمين');
+  const employee = (state.employees || []).find((e) => e.id === employeeId);
+  if (!employee) throw new Error('الموظف غير موجود');
+  if (accessRole && !CAPABILITIES[accessRole]) throw new Error('دور غير معروف');
+  // The owner is never locked behind a PIN: the shop must always be openable by him,
+  // even if a worker's PIN is forgotten.
+  const resultingRole = accessRole || resolveAccessRole(state, employee);
+  if (pinHash && resultingRole === 'owner') {
+    throw new Error('صاحب المحل مينفعش يتقفل برقم سري');
+  }
+  if (accessRole && accessRole !== 'owner') {
+    const owners = (state.employees || []).filter((e) => resolveAccessRole(state, e) === 'owner');
+    if (owners.length <= 1 && resolveAccessRole(state, employee) === 'owner') {
+      throw new Error('لازم يفضل صاحب محل واحد على الأقل');
+    }
+  }
+  const now = new Date().toISOString();
+  return {
+    ...state,
+    employees: state.employees.map((e) =>
+      e.id === employeeId
+        ? {
+            ...e,
+            accessRole: accessRole || resolveAccessRole(state, e),
+            ...(pinHash !== undefined ? { pinHash, pinSalt: pinSalt || '' } : {}),
+            ...(active !== undefined ? { active: Boolean(active) } : {}),
+            updatedAt: now
+          }
+        : e
+    )
+  };
+}
+
+export function usersWithPin(state) {
+  return (state.employees || []).filter((e) => e.pinHash && e.active !== false);
+}
+
 export function isIncomeType(type) {
   return type === 'income' || type === 'maintenance' || type === 'accessory';
 }

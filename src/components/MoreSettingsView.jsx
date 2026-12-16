@@ -13,8 +13,10 @@ import {
   LogOut,
   MessageCircle,
   PhoneCall,
-  AlertTriangle
+  AlertTriangle,
+  UserCircle2
 } from 'lucide-react';
+import { roleLabel } from '../data/accountingEngine';
 import {
   DEFAULT_DEVELOPER_NAME,
   DEFAULT_SUPPORT_DISPLAY,
@@ -46,7 +48,12 @@ export default function MoreSettingsView({
   onExportBackup,
   onSelectBackupFile,
   onLockLicense,
-  onNotify
+  onNotify,
+  currentUser = null,
+  accessRole = '',
+  pinGateOn = false,
+  canManageSettings = true,
+  onSwitchUser
 }) {
   const [shopName, setShopName] = useState(state.settings.shopName || 'محلي');
   const [currency, setCurrency] = useState(state.settings.currency || 'ج.م');
@@ -80,6 +87,26 @@ export default function MoreSettingsView({
 
   return (
     <div>
+      {currentUser ? (
+        <div className="card" style={{ borderColor: 'var(--border-accent)' }}>
+          <div className="card-header">
+            <span className="card-title">
+              <UserCircle2 size={18} color="var(--primary)" /> المستخدم الحالي
+            </span>
+            <span className="pill-badge gold">{roleLabel(accessRole)}</span>
+          </div>
+          <div className="stat-row">
+            <span className="text-muted">الاسم</span>
+            <strong>{currentUser.name}</strong>
+          </div>
+          {pinGateOn ? (
+            <button className="btn btn-secondary btn-block" style={{ marginTop: 8 }} onClick={onSwitchUser}>
+              <LogOut size={15} /> تغيير المستخدم
+            </button>
+          ) : null}
+        </div>
+      ) : null}
+
       {/* Quick Modules */}
       <div className="module-list">
         <button className="module-card" onClick={() => onNavigate('inventory')}>
@@ -249,6 +276,7 @@ export default function MoreSettingsView({
       </div>
 
       {/* Shop Settings */}
+      {canManageSettings ? (
       <div className="card">
         <div className="card-title" style={{ marginBottom: 10 }}>إعدادات المحل</div>
         <form onSubmit={handleSaveShop}>
@@ -269,6 +297,7 @@ export default function MoreSettingsView({
           <button type="submit" className="btn btn-primary btn-block">حفظ إعدادات المحل</button>
         </form>
       </div>
+      ) : null}
 
       {/* Backup */}
       <div className="card">

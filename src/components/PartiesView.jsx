@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { Users, UserCheck, Plus, ArrowDownLeft, ArrowUpRight, Trash2, CheckCircle2 } from 'lucide-react';
-import { formatMoney, uid } from '../data/accountingEngine';
+import { formatMoney, resolveAccessRole, roleLabel, uid, USER_ROLES } from '../data/accountingEngine';
 
 export default function PartiesView({
   state,
@@ -11,7 +11,10 @@ export default function PartiesView({
   onSaveEmployee,
   onDeleteEmployee,
   onPartyPayment,
-  onNotify
+  onNotify,
+  canManageUsers = false,
+  onSetUserAccess,
+  currentUserId = ''
 }) {
   const hide = state.settings.hideAmounts;
   const cur = state.settings.currency;
@@ -32,6 +35,9 @@ export default function PartiesView({
   const [payVaultId, setPayVaultId] = useState(state.vaults[0]?.id || '');
   const [payNotes, setPayNotes] = useState('');
   const [error, setError] = useState('');
+  // Which user's access is being edited, and the PIN being typed for him
+  const [pinFor, setPinFor] = useState('');
+  const [pinValue, setPinValue] = useState('');
 
   const customers = state.parties.filter((p) => p.role === 'customer');
   const suppliers = state.parties.filter((p) => p.role === 'supplier');
@@ -265,11 +271,71 @@ export default function PartiesView({
                       <CheckCircle2 size={13} color="var(--green)" /> تفعيل الوردية
                     </button>
                   )}
-                  {state.employees.length > 1 && (
+                  {canManageUsers && state.employees.length > 1 && emp.id !== currentUserId && (
                     <button className="mini-btn danger" onClick={() => onDeleteEmployee(emp.id)}>
                       <Trash2 size={12} />
                     </button>
                   )}
+                </div>
+                <div style={{ width: '100%', marginTop: 8 }}>
+                  <div className="tx-sub" style={{ marginBottom: 6 }}>
+                    الصلاحية: {roleLabel(resolveAccessRole(state, emp))}
+                    {emp.pinHash ? ' · محمي برقم سري' : ' · بدون رقم سري'}
+                  </div>
+                  {canManageUsers && resolveAccessRole(state, emp) === 'owner' ? (
+                    <p className="text-muted" style={{ fontSize: '0.75rem', margin: 0 }}>
+                      صاحب المحل بيدخل من غير رقم سري — الرقم السري للعاملين.
+                    </p>
+                  ) : null}
+                  {canManageUsers ? (
+                    <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+                      <select
+                        className="select"
+                        style={{ maxWidth: 160, padding: '6px 8px', fontSize: '0.8rem' }}
+                        value={resolveAccessRole(state, emp)}
+                        onChange={(e) => onSetUserAccess?.(emp, { accessRole: e.target.value })}
+                      >
+                        {USER_ROLES.map((r) => (
+                          <option key={r.id} value={r.id}>{r.label}</option>
+                        ))}
+                      </select>
+                      {resolveAccessRole(state, emp) === 'owner' ? null : pinFor === emp.id ? (
+                        <>
+                          <input
+                            className="form-input"
+                            style={{ maxWidth: 120 }}
+                            type="password"
+                            inputMode="numeric"
+                            placeholder="4 أرقام"
+                            value={pinValue}
+                            onChange={(e) => setPinValue(e.target.value)}
+                          />
+                          <button
+                            className="mini-btn"
+                            onClick={() => {
+                              onSetUserAccess?.(emp, { pin: pinValue.trim() });
+                              setPinFor('');
+                              setPinValue('');
+                            }}
+                          >
+                            حفظ الرقم
+                          </button>
+                          <button className="mini-btn" onClick={() => { setPinFor(''); setPinValue(''); }}>
+                            إلغاء
+                          </button>
+                        </>
+                      ) : (
+                        <button className="mini-btn" onClick={() => { setPinFor(emp.id); setPinValue(''); }}>
+                          {emp.pinHash ? 'تغيير الرقم السري' : 'تعيين رقم سري'}
+                        </button>
+                      )}
+                      {emp.pinHash ? (
+                        <button className="mini-btn danger" onClick={() => onSetUserAccess?.(emp, { pin: '' })}>
+                          إزالة الرقم السري
+                        </button>
+                      ) : null}
+                    </div>
+                  ) : null}
                 </div>
               </div>
             );

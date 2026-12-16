@@ -10,7 +10,8 @@ export default function InventoryView({
   onDeleteDamage,
   onOpenPos,
   onOpenPurchase,
-  onNotify
+  onNotify,
+  readOnly = false
 }) {
   const hide = state.settings.hideAmounts;
   const cur = state.settings.currency;
@@ -142,9 +143,11 @@ export default function InventoryView({
       {subTab === 'stock' && (
         <>
           <div className="actions-grid" style={{ gridTemplateColumns: 'repeat(3, 1fr)' }}>
-            <button className="action-btn primary" onClick={openCreate}>
-              <Plus size={15} /> صنف جديد
-            </button>
+            {!readOnly && (
+              <button className="action-btn primary" onClick={openCreate}>
+                <Plus size={15} /> صنف جديد
+              </button>
+            )}
             <button className="action-btn" onClick={onOpenPos}>
               <ShoppingCart size={15} color="var(--green)" /> بيع (خارج)
             </button>
@@ -232,7 +235,9 @@ export default function InventoryView({
                     <span className="tx-amount text-gold">{formatMoney(p.qty * p.buyPrice, cur, hide)}</span>
                     <div className="tx-actions">
                       <button className="mini-btn" onClick={() => openEdit(p)}><Edit3 size={12} /> تعديل</button>
-                      <button className="mini-btn danger" onClick={() => onDeleteProduct(p.id)}><Trash2 size={12} /></button>
+                      {!readOnly && (
+                        <button className="mini-btn danger" onClick={() => onDeleteProduct(p.id)}><Trash2 size={12} /></button>
+                      )}
                     </div>
                   </div>
                 </div>

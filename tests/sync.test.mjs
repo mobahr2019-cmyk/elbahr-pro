@@ -980,5 +980,60 @@ resetWorld();
   check('the day report carries the cash snapshot', report.includes('الكاش في الخزنة'), report);
 }
 
+// ---------------------------------------------------------------- scenario 21
+section('21. who may do what');
+resetWorld();
+{
+  const {
+    can, resolveAccessRole, setEmployeeAccess, usersWithPin, CAPABILITIES, createInitialState: fresh
+  } = await import('../src/data/accountingEngine.js');
+  const { makePinRecord, verifyPin } = await import('../src/utils/users.js');
+
+  check('the owner may do everything', CAPABILITIES.owner.every((c) => can('owner', c)) === true);
+  check('a manager may not hand out access', can('manager', 'manage_users') === false && can('manager', 'settings') === false);
+  check('a manager still closes the day and sees reports', can('manager', 'close_day') && can('manager', 'view_reports'));
+  check('a seller records sales, expenses and repairs', can('seller', 'sales') && can('seller', 'expenses') && can('seller', 'repairs'));
+  check('a seller cannot delete or see profit', can('seller', 'delete_movements') === false && can('seller', 'view_profit') === false && can('seller', 'view_reports') === false);
+  check('an unknown role may do nothing', can('ghost', 'sales') === false);
+
+  const shop = {
+    ...fresh(),
+    employees: [
+      { id: 'emp_owner', name: 'صاحب المحل', role: 'مدير', active: true },
+      { id: 'emp_2', name: 'محمد البائع', role: 'موظف', active: true }
+    ]
+  };
+  check('the first employee is the owner', resolveAccessRole(shop, shop.employees[0]) === 'owner');
+  check('everybody else starts as a seller', resolveAccessRole(shop, shop.employees[1]) === 'seller');
+  check('a role set by the owner wins', resolveAccessRole({ ...shop, employees: [{ ...shop.employees[1], accessRole: 'manager' }] }, { ...shop.employees[1], accessRole: 'manager' }) === 'manager');
+
+  let threw = false;
+  try { setEmployeeAccess(shop, 'emp_2', { accessRole: 'manager' }, 'seller'); } catch { threw = true; }
+  check('a seller cannot promote himself', threw === true);
+
+  const promoted = setEmployeeAccess(shop, 'emp_2', { accessRole: 'manager' }, 'owner');
+  check('the owner can promote a worker', resolveAccessRole(promoted, promoted.employees[1]) === 'manager');
+
+  let lastOwnerThrew = false;
+  try { setEmployeeAccess(shop, 'emp_owner', { accessRole: 'seller' }, 'owner'); } catch { lastOwnerThrew = true; }
+  check('the last owner cannot be demoted', lastOwnerThrew === true);
+
+  const record = await makePinRecord('4821');
+  check('a PIN is stored as a salted hash, never in the clear', Boolean(record.pinHash) && Boolean(record.pinSalt) && record.pinHash !== '4821');
+  check('the right PIN is accepted', (await verifyPin('4821', record)) === true);
+  check('a wrong PIN is refused', (await verifyPin('1111', record)) === false);
+  let shortPinThrew = false;
+  try { await makePinRecord('12'); } catch { shortPinThrew = true; }
+  check('a PIN shorter than four digits is refused', shortPinThrew === true);
+
+  const withPin = setEmployeeAccess(shop, 'emp_2', { accessRole: 'seller', pinHash: record.pinHash, pinSalt: record.pinSalt }, 'owner');
+  check('a worker with a PIN is on the entry list', usersWithPin(withPin).some((e) => e.id === 'emp_2'));
+  check('a worker without a PIN is not gated', usersWithPin(shop).length === 0);
+
+  let ownerPinThrew = false;
+  try { setEmployeeAccess(shop, 'emp_owner', { pinHash: record.pinHash, pinSalt: record.pinSalt }, 'owner'); } catch { ownerPinThrew = true; }
+  check('the owner can never be locked behind a PIN', ownerPinThrew === true);
+}
+
 console.log(`\n${failures === 0 ? 'ALL PASS' : `${failures} FAILING`}`);
 process.exitCode = failures === 0 ? 0 : 1;

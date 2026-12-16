@@ -43,8 +43,13 @@ import {
   getTypeMeta,
   hasShopData,
   loadState,
+  can,
   issueReceipt,
   recordDamage,
+  resolveAccessRole,
+  roleLabel,
+  setEmployeeAccess,
+  usersWithPin,
   saveState,
   STORAGE_KEY,
   updateTransaction,
@@ -83,6 +88,8 @@ import ActivationScreen from './components/ActivationScreen';
 import CreateAccountScreen from './components/CreateAccountScreen';
 import TransactionModal from './components/TransactionModal';
 import { ReceiptSheet, DayCloseSheet } from './components/PaperView';
+import UserGate from './components/UserGate';
+import { clearSessionUserId, getSessionUserId, makePinRecord, setSessionUserId } from './utils/users';
 import VaultsView from './components/VaultsView';
 import InventoryView from './components/InventoryView';
 import RepairDeskView from './components/RepairDeskView';
@@ -123,6 +130,7 @@ export default function App() {
   const [typeFilter, setTypeFilter] = useState('all'); // 'all' | 'in' | 'out' | 'maintenance' | 'accessory' | 'expense'
   const [selectedMonth, setSelectedMonth] = useState('all');
   const [txModal, setTxModal] = useState(null); // null | { mode, editTx? }
+  const [sessionUserId, setSessionUserIdState] = useState(() => getSessionUserId());
   const [receiptTxId, setReceiptTxId] = useState(null);
   const [dayReportBatchId, setDayReportBatchId] = useState(null);
   const [editingGoal, setEditingGoal] = useState(false);
@@ -804,6 +812,43 @@ export default function App() {
   const hide = state.settings.hideAmounts;
   const cur = state.settings.currency;
   const activeEmployee = state.employees.find((e) => e.id === activeEmployeeId) || state.employees[0];
+  const sessionUser = state.employees.find((e) => e.id === sessionUserId) || null;
+  const accessRole = resolveAccessRole(state, sessionUser || activeEmployee);
+  const allow = (capability) => can(accessRole, capability);
+  const pinGateOn = usersWithPin(state).length > 0;
+  const needsUserPick = pinGateOn && !sessionUser;
+
+  const handleSignedIn = (employee) => {
+    setSessionUserId(employee.id);
+    setSessionUserIdState(employee.id);
+    setActiveEmployeeId(employee.id);
+    notify(`أهلاً ${employee.name} — ${roleLabel(resolveAccessRole(state, employee))}`, 'success');
+  };
+
+  const handleSwitchUser = () => {
+    clearSessionUserId();
+    setSessionUserIdState('');
+    setActiveTab('home');
+  };
+
+  const handleSetUserAccess = async (employee, { accessRole: nextRole, pin }) => {
+    try {
+      const patch = {};
+      if (nextRole) patch.accessRole = nextRole;
+      if (pin === '') {
+        patch.pinHash = '';
+        patch.pinSalt = '';
+      } else if (pin) {
+        const record = await makePinRecord(pin);
+        patch.pinHash = record.pinHash;
+        patch.pinSalt = record.pinSalt;
+      }
+      commitState((prev) => setEmployeeAccess(prev, employee.id, patch, accessRole));
+      notify(pin ? `تم تحديث صلاحيات ${employee.name} ورقمه السري` : `تم تحديث صلاحيات ${employee.name}`, 'success');
+    } catch (err) {
+      notify(err.message, 'error');
+    }
+  };
   const goalPct = state.settings.monthlyGoal > 0
     ? Math.max(0, Math.min(100, Math.round((stats.currentMonthNet / state.settings.monthlyGoal) * 100)))
     : 0;
@@ -865,6 +910,10 @@ export default function App() {
     }
   };
 
+  useEffect(() => {
+    if (sessionUser && activeEmployeeId !== sessionUser.id) setActiveEmployeeId(sessionUser.id);
+  }, [sessionUser?.id]);
+
   const needsBackupReminder =
     hasShopData(state) &&
     (!state.settings.lastBackupAt || Date.now() - Number(state.settings.lastBackupAt) >= SEVEN_DAYS_MS);
@@ -876,10 +925,20 @@ export default function App() {
     { id: 'inventory', label: 'البضاعة والتوالف', icon: Package, desktopOnly: true },
     { id: 'vaults', label: 'الخزن والبنوك', icon: Wallet, desktopOnly: true },
     { id: 'debts', label: 'الديون والأفراد', icon: Users },
-    { id: 'zakat', label: 'الزكاة', icon: Calculator },
-    { id: 'reports', label: 'التقرير', icon: BarChart3 },
+    { id: 'zakat', label: 'الزكاة', icon: Calculator, capability: 'view_reports' },
+    { id: 'reports', label: 'التقرير', icon: BarChart3, capability: 'view_reports' },
     { id: 'more', label: 'المزيد', icon: MoreVertical }
-  ];
+  ].filter((item) => !item.capability || allow(item.capability));
+
+  // 3. Gate: who is using the shop on this phone (only once someone has a PIN)
+  if (needsUserPick) {
+    return (
+      <>
+        {toast && <div className={`toast ${toast.kind}`}>{toast.msg}</div>}
+        <UserGate state={state} onSignedIn={handleSignedIn} onNotify={notify} />
+      </>
+    );
+  }
 
   return (
     <div className="app-shell">
@@ -1018,13 +1077,17 @@ export default function App() {
           <>
             {/* Shift Employee quick switcher on mobile + Close Day */}
             <div className="close-day-row">
-              <button className="close-day-btn" onClick={handleCloseDay}>
-                <Lock size={17} />
-                تقفيل اليوم ({stats.openTxCount} حركة مفتوحة)
-              </button>
-              <button className="chip-btn" style={{ padding: '11px 13px', borderRadius: 14 }} onClick={() => setActiveTab('reports')}>
-                سجل التقفيلات
-              </button>
+              {allow('close_day') ? (
+                <button className="close-day-btn" onClick={handleCloseDay}>
+                  <Lock size={17} />
+                  تقفيل اليوم ({stats.openTxCount} حركة مفتوحة)
+                </button>
+              ) : null}
+              {allow('view_reports') ? (
+                <button className="chip-btn" style={{ padding: '11px 13px', borderRadius: 14 }} onClick={() => setActiveTab('reports')}>
+                  سجل التقفيلات
+                </button>
+              ) : null}
             </div>
 
             {/* 3x3 KPI Cards */}
@@ -1039,7 +1102,7 @@ export default function App() {
               </div>
               <div className="kpi-card">
                 <span className="kpi-label">ربح اليوم</span>
-                <span className="kpi-val text-gold">{formatMoney(stats.todayProfit, cur, hide)}</span>
+                <span className="kpi-val text-gold">{formatMoney(stats.todayProfit, cur, hide || !allow('view_profit'))}</span>
               </div>
 
               <div className="kpi-card">
@@ -1052,7 +1115,7 @@ export default function App() {
               </div>
               <div className="kpi-card">
                 <span className="kpi-label">الربح الصافي</span>
-                <span className="kpi-val text-gold">{formatMoney(stats.profit, cur, hide)}</span>
+                <span className="kpi-val text-gold">{formatMoney(stats.profit, cur, hide || !allow('view_profit'))}</span>
               </div>
 
               <div className="kpi-card">
@@ -1283,7 +1346,7 @@ export default function App() {
                           <button className="mini-btn" onClick={() => handleOpenReceipt(tx.id)}>
                             <ReceiptText size={12} /> إيصال
                           </button>
-                          {!isLocked && (
+                          {!isLocked && allow('delete_movements') && (
                             <>
                             {['income', 'expense', 'maintenance', 'accessory', 'purchase'].includes(tx.type) && (
                               <button className="mini-btn" onClick={() => setTxModal({ mode: tx.type, editTx: tx })}>
@@ -1329,12 +1392,19 @@ export default function App() {
 
         {/* TAB: INVENTORY & DAMAGES */}
         {activeTab === 'repairs' && (
-          <RepairDeskView state={state} onCommit={commitState} onNotify={notify} />
+          <RepairDeskView
+            state={state}
+            onCommit={commitState}
+            onNotify={notify}
+            canDeliver={allow('sales')}
+            canCancel={allow('cancel_repair')}
+          />
         )}
 
         {activeTab === 'inventory' && (
           <InventoryView
             state={state}
+            readOnly={!allow('manage_stock')}
             onSaveProduct={(prod) => {
               commitState((p) => {
                 const exists = p.products.some((x) => x.id === prod.id);
@@ -1378,6 +1448,9 @@ export default function App() {
             }}
             onSaveParty={(party) => commitState((p) => ({ ...p, parties: [party, ...p.parties] }))}
             onSaveEmployee={(emp) => commitState((p) => ({ ...p, employees: [...p.employees, emp] }))}
+            canManageUsers={allow('manage_users')}
+            onSetUserAccess={handleSetUserAccess}
+            currentUserId={sessionUser?.id || ''}
             onDeleteEmployee={(id) => {
               commitState((p) => ({ ...p, employees: p.employees.filter((e) => e.id !== id) }));
               if (activeEmployeeId === id) setActiveEmployeeId(state.employees[0]?.id || '');
@@ -1416,6 +1489,11 @@ export default function App() {
         {activeTab === 'more' && (
           <MoreSettingsView
             state={state}
+            currentUser={sessionUser}
+            accessRole={accessRole}
+            pinGateOn={pinGateOn}
+            canManageSettings={allow('settings')}
+            onSwitchUser={handleSwitchUser}
             licenseStatus={licenseStatus}
             syncStatus={syncStatus}
             cloudUid={cloudUid}
