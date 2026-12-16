@@ -992,8 +992,8 @@ export default function App() {
                 <span className="kpi-val text-red">{formatMoney(stats.todayExpense, cur, hide)}</span>
               </div>
               <div className="kpi-card">
-                <span className="kpi-label">صافي اليوم</span>
-                <span className="kpi-val text-gold">{formatMoney(stats.todayNet, cur, hide)}</span>
+                <span className="kpi-label">ربح اليوم</span>
+                <span className="kpi-val text-gold">{formatMoney(stats.todayProfit, cur, hide)}</span>
               </div>
 
               <div className="kpi-card">
@@ -1005,8 +1005,8 @@ export default function App() {
                 <span className="kpi-val text-red">{formatMoney(stats.totalExpense, cur, hide)}</span>
               </div>
               <div className="kpi-card">
-                <span className="kpi-label">الصافي الكلي</span>
-                <span className="kpi-val text-gold">{formatMoney(stats.totalNet, cur, hide)}</span>
+                <span className="kpi-label">الربح الصافي</span>
+                <span className="kpi-val text-gold">{formatMoney(stats.profit, cur, hide)}</span>
               </div>
 
               <div className="kpi-card">

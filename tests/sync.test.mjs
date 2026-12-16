@@ -551,7 +551,10 @@ resetWorld();
   res = await verifyLicenceToken(makeToken({ d: code, p: '1M', e: Date.now() - 1000 }), code, publicJwk);
   check('an expired code is refused', res.valid === false && /صلاحية/.test(res.error || ''), res.error);
 
-  const tampered = good.replace(/.$/, (c) => (c === 'A' ? 'B' : 'A'));
+  const tokenParts = good.split('.');
+  const signature = tokenParts[2];
+  const flipped = (signature[10] === 'A' ? 'B' : 'A') + signature.slice(11);
+  const tampered = `v1.${tokenParts[1]}.${signature.slice(0, 10)}${flipped}`;
   res = await verifyLicenceToken(tampered, code, publicJwk);
   check('a tampered signature is refused', res.valid === false, res.error);
 
@@ -564,6 +567,47 @@ resetWorld();
   const status = getStoredLicenseStatus();
   check('the offline licence is active with no network', status.active === true && status.source === 'token', JSON.stringify(status.reason));
   __mock.setFailReads(false);
+}
+
+// ---------------------------------------------------------------- scenario 11
+section('11. the numbers: profit, today, rounding');
+resetWorld();
+{
+  const { computeProfit, computeDashboardStats, roundMoney, todayDateKey } = await import('../src/data/accountingEngine.js');
+  const today = todayDateKey();
+  const d = new Date();
+  d.setDate(d.getDate() - 1);
+  const yesterday = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+
+  const state = {
+    ...createInitialState(),
+    transactions: [
+      { id: 't1', type: 'accessory', amount: 65, dateKey: today, monthKey: today.slice(0, 7), items: [{ productId: 'p1', qty: 1, buyPrice: 30, sellPrice: 65 }] },
+      { id: 't2', type: 'maintenance', amount: 50, partsCost: 10, dateKey: today, monthKey: today.slice(0, 7) },
+      { id: 't3', type: 'expense', amount: 20, dateKey: today, monthKey: today.slice(0, 7) },
+      { id: 't4', type: 'income', amount: 100, dateKey: yesterday, monthKey: yesterday.slice(0, 7) }
+    ],
+    damages: [{ id: 'd1', totalLoss: 5, monthKey: today.slice(0, 7) }]
+  };
+
+  const profit = computeProfit(state, 'all');
+  check('revenue counts income types only', profit.revenue === 215, String(profit.revenue));
+  check('cost of goods comes off', profit.costOfGoods === 30, String(profit.costOfGoods));
+  check('parts come off', profit.parts === 10, String(profit.parts));
+  check('damages come off', profit.damages === 5, String(profit.damages));
+  check('expenses come off', profit.expenses === 20, String(profit.expenses));
+  check('profit is revenue minus all four', profit.profit === 150, String(profit.profit));
+
+  const stats = computeDashboardStats(state);
+  check('today counts only today movements', stats.todayIncome === 115, String(stats.todayIncome));
+  check('today profit deducts cost, parts and expenses', stats.todayProfit === 55, String(stats.todayProfit));
+
+  const fractional = { ...createInitialState(), transactions: [
+    { id: 'f1', type: 'income', amount: 0.1, dateKey: today, monthKey: today.slice(0, 7) },
+    { id: 'f2', type: 'income', amount: 0.2, dateKey: today, monthKey: today.slice(0, 7) }
+  ] };
+  check('fractional amounts total cleanly', computeDashboardStats(fractional).todayIncome === 0.3, String(computeDashboardStats(fractional).todayIncome));
+  check('roundMoney keeps two decimals', roundMoney(0.1 + 0.2) === 0.3, String(roundMoney(0.1 + 0.2)));
 }
 
 console.log(`\n${failures === 0 ? 'ALL PASS' : `${failures} FAILING`}`);

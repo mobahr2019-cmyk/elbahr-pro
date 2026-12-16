@@ -562,19 +562,68 @@ export function getTypeMeta(type) {
   return map[type] || { label: 'حركة', color: 'gold', sign: '' };
 }
 
+// Money is handled in piastres at the edges: every sum is rounded to two decimals so a
+// shop never sees 30.300000000000004 in a total.
+export function roundMoney(value) {
+  const num = Number(value);
+  if (!Number.isFinite(num)) return 0;
+  return Math.round((num + Number.EPSILON) * 100) / 100;
+}
+
+// Cost of the goods sold in one movement (accessory sales carry their own buy price).
+function movementCostOfGoods(tx) {
+  if (tx.type !== 'accessory') return 0;
+  return (tx.items || []).reduce(
+    (sum, item) => sum + (Number(item.buyPrice) || 0) * (Number(item.qty) || 0),
+    0
+  );
+}
+
+// Parts consumed by a repair. Typed by hand today; the repair desk will take them from
+// stock, and this stays the field that holds their cost.
+function movementPartsCost(tx) {
+  if (tx.type !== 'maintenance') return 0;
+  return Number(tx.partsCost) || 0;
+}
+
+// Real profit for a period:
+//   revenue - cost of goods sold - parts - damages - running expenses
+export function computeProfit(state, monthKey = 'all') {
+  const txs = monthKey === 'all'
+    ? state.transactions
+    : state.transactions.filter((t) => t.monthKey === monthKey);
+  const damages = monthKey === 'all'
+    ? state.damages || []
+    : (state.damages || []).filter((d) => d.monthKey === monthKey);
+
+  const revenue = roundMoney(txs.filter((t) => isIncomeType(t.type)).reduce((sum, t) => sum + t.amount, 0));
+  const costOfGoods = roundMoney(txs.reduce((sum, t) => sum + movementCostOfGoods(t), 0));
+  const parts = roundMoney(txs.reduce((sum, t) => sum + movementPartsCost(t), 0));
+  const damagesTotal = roundMoney(damages.reduce((sum, d) => sum + (Number(d.totalLoss) || 0), 0));
+  const expenses = roundMoney(txs.filter((t) => isExpenseType(t.type)).reduce((sum, t) => sum + t.amount, 0));
+  const profit = roundMoney(revenue - costOfGoods - parts - damagesTotal - expenses);
+
+  return { revenue, costOfGoods, parts, damages: damagesTotal, expenses, profit };
+}
+
 export function computeDashboardStats(state, selectedMonth = 'all') {
   const openTx = state.transactions.filter((t) => !t.batchId);
   const scopedTx = selectedMonth === 'all'
     ? state.transactions
     : state.transactions.filter((t) => t.monthKey === selectedMonth);
 
-  const todayIncome = openTx.filter((t) => isIncomeType(t.type)).reduce((s, t) => s + t.amount, 0);
-  const todayExpense = openTx.filter((t) => isExpenseType(t.type)).reduce((s, t) => s + t.amount, 0);
-  const todayNet = todayIncome - todayExpense;
+  // "Today" means the movements dated today, not everything since the last day close.
+  const todayKey = todayDateKey();
+  const todayTx = state.transactions.filter((t) => t.dateKey === todayKey);
+  const todayIncome = roundMoney(todayTx.filter((t) => isIncomeType(t.type)).reduce((s, t) => s + t.amount, 0));
+  const todayExpense = roundMoney(todayTx.filter((t) => isExpenseType(t.type)).reduce((s, t) => s + t.amount, 0));
+  const todayNet = roundMoney(todayIncome - todayExpense);
+  const todayProfit = roundMoney(computeProfit({ ...state, transactions: todayTx, damages: [] }).profit);
 
-  const totalIncome = scopedTx.filter((t) => isIncomeType(t.type)).reduce((s, t) => s + t.amount, 0);
-  const totalExpense = scopedTx.filter((t) => isExpenseType(t.type)).reduce((s, t) => s + t.amount, 0);
-  const totalNet = totalIncome - totalExpense;
+  const totalIncome = roundMoney(scopedTx.filter((t) => isIncomeType(t.type)).reduce((s, t) => s + t.amount, 0));
+  const totalExpense = roundMoney(scopedTx.filter((t) => isExpenseType(t.type)).reduce((s, t) => s + t.amount, 0));
+  const totalNet = roundMoney(totalIncome - totalExpense);
+  const profit = computeProfit(state, selectedMonth).profit;
 
   const totalCash = state.vaults.filter((v) => v.type === 'cash').reduce((s, v) => s + v.balance, 0);
   const totalBanks = state.vaults.filter((v) => v.type !== 'cash').reduce((s, v) => s + v.balance, 0);
@@ -594,6 +643,8 @@ export function computeDashboardStats(state, selectedMonth = 'all') {
     todayIncome,
     todayExpense,
     todayNet,
+    todayProfit,
+    profit,
     totalIncome,
     totalExpense,
     totalNet,
@@ -620,11 +671,11 @@ export function computeZakat(state) {
     .filter((p) => p.role === 'supplier' && p.balance > 0)
     .reduce((s, p) => s + p.balance, 0);
 
-  const zakatBase = Math.max(0, totalCash + totalBanks + stockBuyValue + customerReceivables - supplierPayables);
+  const zakatBase = roundMoney(Math.max(0, totalCash + totalBanks + stockBuyValue + customerReceivables - supplierPayables));
   const goldPrice = Number(state.settings?.goldPricePerGram) || 4100;
   const nisab = goldPrice * 85;
   const eligible = zakatBase >= nisab;
-  const zakatDue = eligible ? Number((zakatBase * 0.025).toFixed(2)) : 0;
+  const zakatDue = eligible ? roundMoney(zakatBase * 0.025) : 0;
 
   return {
     totalCash,
@@ -699,10 +750,14 @@ export function computeMonthlyReport(state, monthKey = 'all') {
     .map(([name, st]) => ({ name, ...st }))
     .sort((a, b) => b.sales - a.sales);
 
+  const profitBreakdown = computeProfit(state, monthKey);
+
   return {
-    income,
-    expense,
-    net: income - expense,
+    income: roundMoney(income),
+    expense: roundMoney(expense),
+    net: roundMoney(income - expense),
+    profit: profitBreakdown.profit,
+    profitBreakdown,
     maintenanceTotal,
     maintenanceCount,
     goodsSales,
