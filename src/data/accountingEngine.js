@@ -167,7 +167,8 @@ export function createInitialState() {
     ],
     transactions: [],
     damages: [],
-    batches: []
+    batches: [],
+    repairs: []
   };
 }
 
@@ -188,6 +189,7 @@ export function loadState() {
       transactions: Array.isArray(parsed.transactions) ? parsed.transactions : [],
       damages: Array.isArray(parsed.damages) ? parsed.damages : [],
       batches: Array.isArray(parsed.batches) ? parsed.batches : [],
+      repairs: Array.isArray(parsed.repairs) ? parsed.repairs : [],
       moneyUnit: parsed.moneyUnit
     };
     const { state: migrated, migrated: didMigrate } = migrateStateToPiastres(loaded);
@@ -340,7 +342,8 @@ function cloneCollections(state) {
     products: state.products.map((p) => ({ ...p })),
     parties: state.parties.map((p) => ({ ...p })),
     transactions: [...state.transactions],
-    damages: [...state.damages]
+    damages: [...state.damages],
+    repairs: [...(state.repairs || [])]
   };
 }
 
@@ -568,6 +571,116 @@ export function updateTransaction(state, txId, updates) {
     ...state,
     ...cols
   };
+}
+
+// --- Repair desk -----------------------------------------------------------
+export const REPAIR_STATUSES = [
+  { id: 'new', label: 'جديد' },
+  { id: 'in_progress', label: 'تحت الإصلاح' },
+  { id: 'ready', label: 'جاهز للتسليم' },
+  { id: 'delivered', label: 'تم التسليم' },
+  { id: 'canceled', label: 'ملغي' }
+];
+
+export function repairStatusLabel(statusId) {
+  return REPAIR_STATUSES.find((s) => s.id === statusId)?.label || statusId;
+}
+
+export function nextRepairTicketNumber(state) {
+  const highest = (state.repairs || []).reduce((max, r) => Math.max(max, Number(r.ticketNumber) || 0), 0);
+  return highest + 1;
+}
+
+// A ticket takes its parts out of stock the moment it is opened, so the shelf count is
+// always the truth and the parts cost is real instead of typed by hand.
+export function createRepair(state, payload) {
+  const phoneDigits = String(payload.customerPhone || '').replace(/\D/g, '');
+  if (phoneDigits.length < 8) throw new Error('رقم تليفون العميل مطلوب');
+  const device = String(payload.device || '').trim();
+  if (!device) throw new Error('اكتب نوع الجهاز أو وصفه');
+
+  const cols = cloneCollections(state);
+  const parts = [];
+  let partsCost = 0;
+  for (const line of Array.isArray(payload.parts) ? payload.parts : []) {
+    const qty = Number(line.qty) || 0;
+    if (qty <= 0) continue;
+    const index = cols.products.findIndex((p) => p.id === line.productId);
+    if (index === -1) throw new Error('قطعة الغيار غير موجودة في المخزن');
+    const product = cols.products[index];
+    if (Number(product.qty) < qty) {
+      throw new Error(`الكمية المتاحة من "${product.name}" هي ${product.qty} فقط`);
+    }
+    product.qty = Number(product.qty) - qty;
+    const unitCost = Number(product.buyPrice) || 0;
+    partsCost += qty * unitCost;
+    parts.push({ productId: product.id, name: product.name, qty, unitCost, lineCost: qty * unitCost });
+  }
+
+  const now = new Date().toISOString();
+  const repair = {
+    id: uid('rep'),
+    ticketNumber: nextRepairTicketNumber(state),
+    status: 'new',
+    customerName: String(payload.customerName || '').trim(),
+    customerPhone: phoneDigits,
+    device,
+    fault: String(payload.fault || '').trim(),
+    quotedPrice: toMinor(payload.quotedPrice),
+    parts,
+    partsCost: roundMoney(partsCost),
+    notes: String(payload.notes || '').trim(),
+    employeeId: payload.employeeId || '',
+    createdAt: now,
+    updatedAt: now,
+    history: [{ status: 'new', at: now }]
+  };
+  cols.repairs = [repair, ...(state.repairs || [])];
+  return { ...state, ...cols };
+}
+
+export function setRepairStatus(state, repairId, statusId) {
+  const repair = (state.repairs || []).find((r) => r.id === repairId);
+  if (!repair) throw new Error('التذكرة غير موجودة');
+  if (!REPAIR_STATUSES.some((s) => s.id === statusId)) throw new Error('حالة غير معروفة');
+  const now = new Date().toISOString();
+  return {
+    ...state,
+    repairs: (state.repairs || []).map((r) =>
+      r.id === repairId
+        ? { ...r, status: statusId, updatedAt: now, history: [...(r.history || []), { status: statusId, at: now }] }
+        : r
+    )
+  };
+}
+
+// Cancelling a ticket puts its parts back on the shelf; delivering it keeps them out.
+export function cancelRepair(state, repairId) {
+  const repair = (state.repairs || []).find((r) => r.id === repairId);
+  if (!repair) throw new Error('التذكرة غير موجودة');
+  if (repair.status === 'delivered') throw new Error('التذكرة مسلّمة بالفعل');
+  const cols = cloneCollections(state);
+  for (const line of repair.parts || []) {
+    const index = cols.products.findIndex((p) => p.id === line.productId);
+    if (index !== -1) cols.products[index].qty = Number(cols.products[index].qty) + Number(line.qty || 0);
+  }
+  const now = new Date().toISOString();
+  cols.repairs = (state.repairs || []).map((r) =>
+    r.id === repairId
+      ? { ...r, status: 'canceled', updatedAt: now, history: [...(r.history || []), { status: 'canceled', at: now }] }
+      : r
+  );
+  return { ...state, ...cols };
+}
+
+export function repairsForStatus(state, statusId) {
+  const list = state.repairs || [];
+  return statusId === 'all' ? list : list.filter((r) => r.status === statusId);
+}
+
+export function repairWhatsAppMessage(repair, shopName) {
+  const label = repairStatusLabel(repair.status);
+  return `السلام عليكم ${repair.customerName || ''}\nتذكرة رقم ${repair.ticketNumber} — ${repair.device}\nالحالة: ${label}\n${shopName ? `المحل: ${shopName}` : ''}`.trim();
 }
 
 export function recordDamage(state, { productId, qty, reason, dateKey }) {

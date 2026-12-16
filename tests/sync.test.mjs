@@ -737,5 +737,53 @@ resetWorld();
   check('the written balance is piastres', cloudParty?.balance === 25000, String(cloudParty?.balance));
 }
 
+// ---------------------------------------------------------------- scenario 16
+section('16. the repair desk');
+resetWorld();
+{
+  const { createRepair, setRepairStatus, cancelRepair, repairsForStatus, repairWhatsAppMessage } = await import('../src/data/accountingEngine.js');
+  let state = {
+    ...createInitialState(),
+    products: [{ id: 'pr1', name: 'شاشة', qty: 5, buyPrice: 3000, sellPrice: 6000, createdAt: new Date().toISOString() }]
+  };
+
+  let threw = false;
+  try {
+    createRepair(state, { customerPhone: '', device: 'Samsung' });
+  } catch {
+    threw = true;
+  }
+  check('a ticket without a customer phone is refused', threw === true);
+
+  state = createRepair(state, {
+    customerName: 'أحمد',
+    customerPhone: '0100 000 0000',
+    device: 'Samsung A52',
+    fault: 'شاشة مكسورة',
+    quotedPrice: 65,
+    parts: [{ productId: 'pr1', qty: 2 }]
+  });
+  const ticket = state.repairs[0];
+  check('the ticket is numbered from one', ticket.ticketNumber === 1, String(ticket.ticketNumber));
+  check('the phone is stored as digits', ticket.customerPhone === '01000000000', ticket.customerPhone);
+  check('the quoted price is stored in piastres', ticket.quotedPrice === 6500, String(ticket.quotedPrice));
+  check('parts come out of stock', state.products[0].qty === 3, String(state.products[0].qty));
+  check('parts cost is taken from the buy price', ticket.partsCost === 6000, String(ticket.partsCost));
+
+  state = createRepair(state, { customerPhone: '01111111111', device: 'iPhone 11' });
+  check('the next ticket takes the next number', state.repairs[0].ticketNumber === 2, String(state.repairs[0].ticketNumber));
+
+  state = setRepairStatus(state, ticket.id, 'ready');
+  check('a ticket can be marked ready', repairsForStatus(state, 'ready').length === 1);
+  check('the ready list holds the right ticket', repairsForStatus(state, 'ready')[0].ticketNumber === 1);
+
+  const message = repairWhatsAppMessage(repairsForStatus(state, 'ready')[0], 'محل البحر');
+  check('the whatsapp message carries the ticket number', message.includes('#') === false && message.includes('1'), message.slice(0, 60));
+
+  state = cancelRepair(state, ticket.id);
+  check('cancelling returns the parts to stock', state.products[0].qty === 5, String(state.products[0].qty));
+  check('the cancelled ticket leaves the ready list', repairsForStatus(state, 'ready').length === 0);
+}
+
 console.log(`\n${failures === 0 ? 'ALL PASS' : `${failures} FAILING`}`);
 process.exitCode = failures === 0 ? 0 : 1;

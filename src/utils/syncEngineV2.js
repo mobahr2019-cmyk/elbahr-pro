@@ -28,7 +28,8 @@ export const SYNC_COLLECTIONS = [
   'vaults',
   'batches',
   'damages',
-  'employees'
+  'employees',
+  'repairs'
 ];
 
 const QUEUE_KEY = 'hesabati_sync_queue_v2';

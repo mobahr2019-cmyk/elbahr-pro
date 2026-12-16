@@ -1,0 +1,259 @@
+import React, { useMemo, useState } from 'react';
+import { Wrench, Plus, MessageCircle, Check, X, Phone, Package } from 'lucide-react';
+import {
+  REPAIR_STATUSES,
+  createRepair,
+  cancelRepair,
+  formatMoney,
+  repairStatusLabel,
+  repairWhatsAppMessage,
+  repairsForStatus,
+  setRepairStatus
+} from '../data/accountingEngine';
+
+const FILTERS = [{ id: 'all', label: 'الكل' }, ...REPAIR_STATUSES];
+
+export default function RepairDeskView({ state, onCommit, onNotify }) {
+  const cur = state.settings?.currency || 'ج.م';
+  const hide = Boolean(state.settings?.hideAmounts);
+  const [filter, setFilter] = useState('all');
+  const [showForm, setShowForm] = useState(false);
+  const [form, setForm] = useState({ customerName: '', customerPhone: '', device: '', fault: '', quotedPrice: '', notes: '' });
+  const [partLines, setPartLines] = useState([]);
+  const [error, setError] = useState('');
+
+  const repairs = useMemo(() => repairsForStatus(state, filter), [state, filter]);
+  const readyCount = useMemo(() => (state.repairs || []).filter((r) => r.status === 'ready').length, [state]);
+  const openCount = useMemo(
+    () => (state.repairs || []).filter((r) => r.status === 'new' || r.status === 'in_progress').length,
+    [state]
+  );
+
+  const products = state.products || [];
+
+  const addPartLine = () => setPartLines((lines) => [...lines, { productId: products[0]?.id || '', qty: 1 }]);
+  const updatePartLine = (index, patch) =>
+    setPartLines((lines) => lines.map((line, i) => (i === index ? { ...line, ...patch } : line)));
+  const removePartLine = (index) => setPartLines((lines) => lines.filter((_, i) => i !== index));
+
+  const submit = (event) => {
+    event.preventDefault();
+    setError('');
+    try {
+      const next = createRepair(state, { ...form, parts: partLines });
+      onCommit(next);
+      const ticket = next.repairs[0];
+      onNotify?.(`تم فتح تذكرة رقم ${ticket.ticketNumber}`, 'success');
+      setForm({ customerName: '', customerPhone: '', device: '', fault: '', quotedPrice: '', notes: '' });
+      setPartLines([]);
+      setShowForm(false);
+    } catch (err) {
+      setError(err.message);
+    }
+  };
+
+  const changeStatus = (repair, statusId) => {
+    try {
+      onCommit(setRepairStatus(state, repair.id, statusId));
+      onNotify?.(`تذكرة ${repair.ticketNumber}: ${repairStatusLabel(statusId)}`, 'success');
+    } catch (err) {
+      onNotify?.(err.message, 'error');
+    }
+  };
+
+  const cancel = (repair) => {
+    try {
+      onCommit(cancelRepair(state, repair.id));
+      onNotify?.(`تم إلغاء تذكرة ${repair.ticketNumber} وإرجاع القطع للمخزن`, 'success');
+    } catch (err) {
+      onNotify?.(err.message, 'error');
+    }
+  };
+
+  const sendWhatsApp = (repair) => {
+    const phone = String(repair.customerPhone || '').replace(/\D/g, '');
+    const text = encodeURIComponent(repairWhatsAppMessage(repair, state.settings?.shopName));
+    const intl = phone.startsWith('0') ? `2${phone}` : phone;
+    window.open(`https://wa.me/${intl}?text=${text}`, '_blank', 'noopener,noreferrer');
+  };
+
+  return (
+    <div className="view-stack">
+      <div className="card">
+        <div className="card-header">
+          <span className="card-title">
+            <Wrench size={18} color="var(--primary)" /> ورشة الصيانة
+          </span>
+          <span className="pill-badge gold">
+            {openCount} شغّال · {readyCount} جاهز
+          </span>
+        </div>
+        <div className="stat-row">
+          <span className="text-muted">تذاكر مفتوحة</span>
+          <strong>{openCount}</strong>
+        </div>
+        <div className="stat-row">
+          <span className="text-muted">جاهزة للتسليم</span>
+          <strong className="text-green">{readyCount}</strong>
+        </div>
+        <button className="btn btn-primary btn-block" style={{ marginTop: 10 }} onClick={() => setShowForm((v) => !v)}>
+          <Plus size={16} /> تذكرة جديدة
+        </button>
+      </div>
+
+      {showForm ? (
+        <form className="card" onSubmit={submit}>
+          <div className="card-header">
+            <span className="card-title">تذكرة جديدة</span>
+          </div>
+          <label className="form-label">اسم العميل</label>
+          <input className="form-input" value={form.customerName} onChange={(e) => setForm({ ...form, customerName: e.target.value })} />
+          <label className="form-label">تليفون العميل *</label>
+          <input
+            className="form-input"
+            dir="ltr"
+            inputMode="tel"
+            required
+            value={form.customerPhone}
+            onChange={(e) => setForm({ ...form, customerPhone: e.target.value })}
+            placeholder="01xxxxxxxxx"
+          />
+          <label className="form-label">الجهاز *</label>
+          <input
+            className="form-input"
+            required
+            value={form.device}
+            onChange={(e) => setForm({ ...form, device: e.target.value })}
+            placeholder="مثال: Samsung A52"
+          />
+          <label className="form-label">العيب</label>
+          <input className="form-input" value={form.fault} onChange={(e) => setForm({ ...form, fault: e.target.value })} />
+          <label className="form-label">السعر المتفق عليه ({cur})</label>
+          <input
+            className="form-input"
+            type="number"
+            step="0.01"
+            min="0"
+            value={form.quotedPrice}
+            onChange={(e) => setForm({ ...form, quotedPrice: e.target.value })}
+          />
+
+          <label className="form-label">
+            <Package size={14} /> قطع غيار من المخزن
+          </label>
+          {partLines.map((line, index) => (
+            <div key={index} style={{ display: 'flex', gap: 8, marginBottom: 6 }}>
+              <select
+                className="form-input"
+                value={line.productId}
+                onChange={(e) => updatePartLine(index, { productId: e.target.value })}
+              >
+                {products.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name} (متاح {p.qty})
+                  </option>
+                ))}
+              </select>
+              <input
+                className="form-input"
+                style={{ width: 80 }}
+                type="number"
+                min="1"
+                value={line.qty}
+                onChange={(e) => updatePartLine(index, { qty: Number(e.target.value) })}
+              />
+              <button type="button" className="btn btn-secondary" onClick={() => removePartLine(index)}>
+                <X size={14} />
+              </button>
+            </div>
+          ))}
+          {products.length > 0 ? (
+            <button type="button" className="btn btn-secondary btn-block" onClick={addPartLine} style={{ marginBottom: 8 }}>
+              <Plus size={14} /> إضافة قطعة
+            </button>
+          ) : (
+            <p className="text-muted" style={{ fontSize: '0.8rem' }}>المخزن فاضي — أضف قطع غيار من شاشة المخزن الأول.</p>
+          )}
+
+          {error ? <p className="text-red" style={{ fontSize: '0.85rem' }}>{error}</p> : null}
+          <button className="btn btn-primary btn-block" type="submit">
+            <Check size={16} /> فتح التذكرة
+          </button>
+        </form>
+      ) : null}
+
+      <div className="card">
+        <div className="card-header">
+          <span className="card-title">قائمة التذاكر</span>
+        </div>
+        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginBottom: 10 }}>
+          {FILTERS.map((f) => (
+            <button
+              key={f.id}
+              type="button"
+              className={`chip-btn ${filter === f.id ? 'active' : ''}`}
+              style={{ padding: '8px 12px', borderRadius: 12 }}
+              onClick={() => setFilter(f.id)}
+            >
+              {f.label}
+            </button>
+          ))}
+        </div>
+
+        {repairs.length === 0 ? (
+          <p className="text-muted">مفيش تذاكر في القسم ده.</p>
+        ) : (
+          repairs.map((repair) => (
+            <div
+              key={repair.id}
+              style={{
+                border: '1px solid var(--border)',
+                borderRadius: 12,
+                padding: 12,
+                marginBottom: 10,
+                background: repair.status === 'ready' ? 'var(--success-bg, rgba(52,211,153,0.08))' : 'transparent'
+              }}
+            >
+              <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
+                <strong>
+                  #{repair.ticketNumber} — {repair.device}
+                </strong>
+                <span className={`pill-badge ${repair.status === 'ready' ? 'green' : 'gold'}`}>{repairStatusLabel(repair.status)}</span>
+              </div>
+              <div className="text-muted" style={{ fontSize: '0.85rem', marginTop: 4 }}>
+                {repair.customerName || 'بدون اسم'} · <span dir="ltr">{repair.customerPhone}</span>
+                {repair.fault ? ` · ${repair.fault}` : ''}
+              </div>
+              <div className="text-muted" style={{ fontSize: '0.85rem' }}>
+                السعر: {formatMoney(repair.quotedPrice, cur, hide)} · قطع: {formatMoney(repair.partsCost, cur, hide)}
+                {repair.parts?.length ? ` (${repair.parts.map((p) => `${p.name}×${p.qty}`).join('، ')})` : ''}
+              </div>
+              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 8 }}>
+                <button type="button" className="btn btn-secondary" onClick={() => changeStatus(repair, 'in_progress')}>
+                  بدء الإصلاح
+                </button>
+                <button type="button" className="btn btn-success" onClick={() => changeStatus(repair, 'ready')}>
+                  <Check size={14} /> جاهز
+                </button>
+                <button type="button" className="btn btn-secondary" onClick={() => changeStatus(repair, 'delivered')}>
+                  تم التسليم
+                </button>
+                <button type="button" className="btn btn-success" onClick={() => sendWhatsApp(repair)}>
+                  <MessageCircle size={14} /> واتساب
+                </button>
+                <a className="btn btn-secondary" href={`tel:${repair.customerPhone}`} style={{ textDecoration: 'none' }}>
+                  <Phone size={14} /> اتصال
+                </a>
+                {repair.status !== 'delivered' && repair.status !== 'canceled' ? (
+                  <button type="button" className="btn btn-danger" onClick={() => cancel(repair)}>
+                    <X size={14} /> إلغاء
+                  </button>
+                ) : null}
+              </div>
+            </div>
+          ))
+        )}
+      </div>
+    </div>
+  );
+}

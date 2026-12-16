@@ -82,6 +82,7 @@ import CreateAccountScreen from './components/CreateAccountScreen';
 import TransactionModal from './components/TransactionModal';
 import VaultsView from './components/VaultsView';
 import InventoryView from './components/InventoryView';
+import RepairDeskView from './components/RepairDeskView';
 import PartiesView from './components/PartiesView';
 import ReportsZakatView from './components/ReportsZakatView';
 import MoreSettingsView from './components/MoreSettingsView';
@@ -1113,6 +1114,20 @@ export default function App() {
 
             {/* Quick Modules Shortcuts */}
             <section className="module-list">
+              <button className="module-card" onClick={() => setActiveTab('repairs')}>
+                <div className="module-card-info">
+                  <div className="module-icon"><Wrench size={20} /></div>
+                  <div>
+                    <div className="module-title">ورشة الصيانة</div>
+                    <div className="module-sub">
+                      {(state.repairs || []).filter((r) => r.status === 'ready').length} جاهز للتسليم •{' '}
+                      {(state.repairs || []).filter((r) => r.status === 'new' || r.status === 'in_progress').length} شغّال
+                    </div>
+                  </div>
+                </div>
+                <ChevronLeft size={18} color="var(--primary)" />
+              </button>
+
               <button className="module-card" onClick={() => setActiveTab('inventory')}>
                 <div className="module-card-info">
                   <div className="module-icon"><Package size={20} /></div>
@@ -1287,6 +1302,10 @@ export default function App() {
         )}
 
         {/* TAB: INVENTORY & DAMAGES */}
+        {activeTab === 'repairs' && (
+          <RepairDeskView state={state} onCommit={commitState} onNotify={notify} />
+        )}
+
         {activeTab === 'inventory' && (
           <InventoryView
             state={state}
