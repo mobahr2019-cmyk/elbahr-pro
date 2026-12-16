@@ -12,7 +12,7 @@ installEnv();
 
 const { __mock } = await import('./mocks/firebase-firestore.mjs');
 const { onSnapshot, collection, getFirestore } = await import('./mocks/firebase-firestore.mjs');
-const { createInitialState, hasShopData } = await import('../src/data/accountingEngine.js');
+const { createInitialState, hasShopData, addTransaction } = await import('../src/data/accountingEngine.js');
 const {
   SYNC_COLLECTIONS,
   extractRecordMutations,
@@ -289,6 +289,106 @@ resetWorld();
     transactionPaths.every((p) => __mock.writesTo(p) === 1),
     'a record was written again'
   );
+}
+
+// ---------------------------------------------------------------- scenario 5
+section('5. a credit sale must carry the customer balance into the cloud');
+resetWorld();
+{
+  let local = createInitialState();
+  local.account = { username: 'tester', uid: UID, cloud: true };
+  wireSnapshots(
+    () => local,
+    (next) => {
+      local = next;
+    }
+  );
+
+  const withParty = {
+    ...local,
+    parties: [
+      {
+        id: 'party_credit',
+        name: 'عميل آجل',
+        type: 'customer',
+        role: 'customer',
+        phone: '01000000000',
+        balance: 0,
+        createdAt: new Date().toISOString()
+      }
+    ]
+  };
+  let step = extractRecordMutations(local, withParty);
+  local = step.stampedNext;
+  enqueueMutations(UID, step.mutations);
+  await flushSyncQueue(UID, () => {});
+
+  const saleState = addTransaction(local, {
+    type: 'income',
+    amount: 200,
+    paymentMethod: 'credit',
+    partyId: 'party_credit',
+    dateKey: '2026-12-16',
+    title: 'شحن آجل'
+  });
+
+  step = extractRecordMutations(local, saleState);
+  local = step.stampedNext;
+  enqueueMutations(UID, step.mutations);
+  const flush = await flushSyncQueue(UID, () => {});
+
+  const localParty = local.parties.find((p) => p.id === 'party_credit');
+  check('local customer balance is 200', Number(localParty?.balance) === 200, String(localParty?.balance));
+  check('queue is empty after the flush', getSyncQueue(UID).length === 0, `queued ${getSyncQueue(UID).length}`);
+  check('flush reported no error', !flush.error, flush.error?.message || '');
+
+  const cloudParty = __mock.docs.get(`shops/${UID}/parties/party_credit`);
+  check('cloud party document exists', Boolean(cloudParty), 'missing');
+  check('cloud party balance is 200', Number(cloudParty?.balance) === 200, String(cloudParty?.balance));
+  check('cloud party carries an updatedAt', Boolean(cloudParty?.updatedAt), 'no updatedAt');
+
+  // A second device loading the same shop from the cloud
+  const secondDeviceParties = [];
+  const remoteDocs = [];
+  for (const [path, data] of __mock.docs.entries()) {
+    if (path.startsWith(`shops/${UID}/parties/`)) remoteDocs.push({ ...data, id: path.split('/').pop() });
+  }
+  const merged = mergeRemoteCollection('parties', secondDeviceParties, remoteDocs, UID, 'DEV_SECOND');
+  const secondParty = merged.mergedList.find((p) => p.id === 'party_credit');
+  check('second device sees balance 200', Number(secondParty?.balance) === 200, String(secondParty?.balance));
+}
+
+// ---------------------------------------------------------------- scenario 6
+section('6. conflicts written before the fix are retired, new ones stay');
+resetWorld();
+{
+  const { addConflictEntry } = await import('../src/utils/syncEngineV2.js');
+  // First read establishes the cutover, exactly as an app load does.
+  check('the log starts empty', getConflicts().length === 0);
+
+  const oldEntry = {
+    id: 'conf_old',
+    col: 'vaults',
+    recordId: 'v_cash_main',
+    detectedAt: new Date(Date.now() - 3 * 24 * 60 * 60 * 1000).toISOString(),
+    winnerSide: 'remote',
+    winner: { id: 'v_cash_main', name: 'خزنة المحل الرئيسية', balance: 2265 },
+    loser: { id: 'v_cash_main', name: 'خزنة المحل الرئيسية', balance: 1865 }
+  };
+  storage.setItem('hesabati_sync_conflicts_v2', JSON.stringify([oldEntry]));
+  check('a conflict from before the fix is dropped even though the values differ', getConflicts().length === 0, `got ${getConflicts().length}`);
+
+  const freshEntry = {
+    id: 'conf_new',
+    col: 'parties',
+    recordId: 'party_1',
+    detectedAt: new Date(Date.now() + 1000).toISOString(),
+    winnerSide: 'local',
+    winner: { id: 'party_1', name: 'عميل', balance: 200 },
+    loser: { id: 'party_1', name: 'عميل', balance: 0 }
+  };
+  addConflictEntry(freshEntry);
+  check('a genuine conflict after the fix is kept', getConflicts().length === 1, `got ${getConflicts().length}`);
 }
 
 console.log(`\n${failures === 0 ? 'ALL PASS' : `${failures} FAILING`}`);

@@ -123,6 +123,13 @@ export function isPhantomConflict(entry) {
   return recordSignature(entry.winner) === recordSignature(entry.loser);
 }
 
+// One rule for "when was this record written", used everywhere a record's age is
+// compared: the client stamp wins, the server stamp is the fallback. Mixing the two
+// orders made a normal edit from another device look concurrent.
+function recordTimestamp(data) {
+  return Number(data?.clientUpdatedAt) || toEpochMs(data?.updatedAt) || 0;
+}
+
 function cleanForFirestore(obj) {
   return JSON.parse(JSON.stringify(obj));
 }
@@ -151,11 +158,46 @@ export function markTombstone(col, id, updatedAt = Date.now()) {
 }
 
 // --- Conflicts Log (Archived older versions for Owner review — local + cloud mirrored) ---
+// Every conflict entry written before this build first ran came out of the old
+// order-sensitive comparison, which logged conflicts between two copies of the same
+// content. Those entries are noise even when their values have since drifted apart,
+// so the log starts clean from this cutover and only honest conflicts accumulate.
+const CONFLICT_EPOCH_KEY = 'hesabati_conflicts_epoch_v2';
+
+function conflictCutover() {
+  try {
+    const stored = Number(localStorage.getItem(CONFLICT_EPOCH_KEY) || 0);
+    if (stored > 0) return stored;
+    const now = Date.now();
+    localStorage.setItem(CONFLICT_EPOCH_KEY, String(now));
+    return now;
+  } catch {
+    return 0;
+  }
+}
+
+function conflictTimestamp(entry) {
+  const parsed = Date.parse(String(entry?.detectedAt || ''));
+  return Number.isNaN(parsed) ? 0 : parsed;
+}
+
+// A minute of slack: the cutover is stamped at load, and a conflict logged in that
+// same second is a real one from this build, not leftover noise.
+const CONFLICT_CUTOVER_GRACE_MS = 60 * 1000;
+
+export function isStaleConflict(entry, cutover = conflictCutover()) {
+  return conflictTimestamp(entry) < cutover - CONFLICT_CUTOVER_GRACE_MS;
+}
+
+function conflictIsNoise(entry, cutover) {
+  return isPhantomConflict(entry) || isStaleConflict(entry, cutover);
+}
+
 export function getConflicts() {
   const list = readJson(CONFLICTS_KEY, []);
   if (!Array.isArray(list) || list.length === 0) return [];
-  // Drop entries left behind by the old comparison (identical winner and loser)
-  const clean = list.filter((entry) => !isPhantomConflict(entry));
+  const cutover = conflictCutover();
+  const clean = list.filter((entry) => !conflictIsNoise(entry, cutover));
   if (clean.length !== list.length) writeJson(CONFLICTS_KEY, clean);
   return clean;
 }
@@ -208,11 +250,12 @@ export function mergeRemoteConflicts(remoteConflicts, uid = null) {
   const local = getConflicts();
   const map = new Map(local.map((c) => [c.id, c]));
   const phantomIds = [];
+  const cutover = conflictCutover();
   for (const rc of remoteConflicts || []) {
     if (!rc || !rc.id) continue;
-    const phantom = !rc.resolved && isPhantomConflict(rc);
-    if (phantom) phantomIds.push(rc.id);
-    if (rc.resolved || phantom) {
+    const noise = !rc.resolved && conflictIsNoise(rc, cutover);
+    if (noise) phantomIds.push(rc.id);
+    if (rc.resolved || noise) {
       map.delete(rc.id);
     } else if (!map.has(rc.id)) {
       map.set(rc.id, rc);
@@ -494,7 +537,7 @@ export async function flushSyncQueue(uid, onStatus, options = {}) {
             const existingSnap = await getDoc(ref);
             if (existingSnap.exists()) {
               const remote = existingSnap.data({ serverTimestamps: 'estimate' });
-              const remoteTs = Number(remote.clientUpdatedAt) || toEpochMs(remote.updatedAt) || 0;
+              const remoteTs = recordTimestamp(remote);
               const localTs = Number(item.clientUpdatedAt) || 0;
 
               // Remote deleted -> Delete-Wins! Do NOT resurrect from older offline device!
@@ -602,7 +645,10 @@ export async function fetchRemoteShopForLogin(uid) {
   if (shopMeta?.migratedV2) {
     hasV2Subdocs = true;
   } else {
-    for (const col of ['transactions', 'products', 'vaults']) {
+    // A shop can hold nothing but customers, or nothing but damages. Probe every
+    // synced collection, otherwise such a shop looks empty and its cloud copy is
+    // skipped on login.
+    for (const col of SYNC_COLLECTIONS) {
       const probe = await getDocs(query(collection(db, 'shops', uid, col), limit(1)));
       if (!probe.empty) {
         hasV2Subdocs = true;
@@ -625,7 +671,7 @@ export async function fetchRemoteShopForLogin(uid) {
       const activeList = [];
       snap.forEach((docSnap) => {
         const d = docSnap.data({ serverTimestamps: 'estimate' });
-        const ts = toEpochMs(d.updatedAt) || Number(d.clientUpdatedAt) || 0;
+        const ts = recordTimestamp(d);
         if (ts > maxTs) maxTs = ts;
         if (d.deleted) {
           markTombstone(col, docSnap.id, ts);
@@ -924,7 +970,7 @@ export function subscribeShopV2(uid, { onCollectionSnapshot, onMetaSnapshot, onC
         onMetaSnapshot?.({
           settings: d.settings,
           migratedV2: Boolean(d.migratedV2),
-          updatedAt: toEpochMs(d.updatedAt) || Number(d.clientUpdatedAt) || 0
+          updatedAt: recordTimestamp(d)
         });
       }
       markSynced();
