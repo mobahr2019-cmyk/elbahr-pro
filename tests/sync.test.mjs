@@ -433,5 +433,53 @@ resetWorld();
   __mock.setFailReads(false);
 }
 
+// ---------------------------------------------------------------- scenario 8
+section('8. quick fractional writes then a day close must not log conflicts');
+resetWorld();
+{
+  const { updateTransaction, closeCurrentDay } = await import('../src/data/accountingEngine.js');
+  let local = createInitialState();
+  local.account = { username: 'tester', uid: UID, cloud: true };
+  wireSnapshots(
+    () => local,
+    (next) => {
+      local = next;
+    }
+  );
+
+  const commit2 = async (nextState) => {
+    const { stampedNext, mutations } = extractRecordMutations(local, nextState);
+    storage.setItem('hesabati_pro_data_v1', JSON.stringify(stampedNext));
+    local = stampedNext;
+    enqueueMutations(UID, mutations);
+    return flushSyncQueue(UID, () => {});
+  };
+
+  const amounts = [0.1, 0.2, 0.1];
+  const ids = [];
+  for (const amount of amounts) {
+    const next = addTransaction(local, {
+      type: 'income',
+      amount,
+      paymentMethod: 'cash',
+      vaultId: local.vaults[0].id,
+      dateKey: '2026-12-16',
+      title: 'دخل صغير'
+    });
+    ids.push(next.transactions[0].id);
+    await commit2(next);
+  }
+
+  await commit2(updateTransaction(local, ids[0], { amount: 0.1 }));
+  await commit2(updateTransaction(local, ids[1], { amount: 0.2 }));
+  await commit2(closeCurrentDay(local, 'قفل اليوم'));
+
+  const conflicts = getConflicts();
+  check('no conflict entries after quick fractional writes and a day close', conflicts.length === 0, `got ${conflicts.length}: ${conflicts.map((c) => `${c.col}/${c.recordId}`).slice(0, 5).join(', ')}`);
+  check('queue drained', getSyncQueue(UID).length === 0, `queued ${getSyncQueue(UID).length}`);
+  const batchDocs = __mock.dumpPaths().filter((p) => p.startsWith(`shops/${UID}/batches/`));
+  check('the day-close batch reached the cloud once', batchDocs.length === 1 && __mock.writesTo(batchDocs[0]) === 1, batchDocs.join(','));
+}
+
 console.log(`\n${failures === 0 ? 'ALL PASS' : `${failures} FAILING`}`);
 process.exitCode = failures === 0 ? 0 : 1;

@@ -162,7 +162,7 @@ export function markTombstone(col, id, updatedAt = Date.now()) {
 // order-sensitive comparison, which logged conflicts between two copies of the same
 // content. Those entries are noise even when their values have since drifted apart,
 // so the log starts clean from this cutover and only honest conflicts accumulate.
-const CONFLICT_EPOCH_KEY = 'hesabati_conflicts_epoch_v2';
+const CONFLICT_EPOCH_KEY = 'hesabati_conflicts_epoch_v3';
 
 function conflictCutover() {
   try {
@@ -870,7 +870,6 @@ export function mergeRemoteCollection(col, localArr, remoteDocs, uid, myDeviceId
 
     // 4. Content differs on same ID -> check if concurrent multi-device conflict!
     const localTs = Number(local.updatedAt) || 0;
-    const hasPendingLocal = hasPendingQueueForRecord(uid, col, id);
     const differentEditors = Boolean(
       remote.lastEditorDeviceId &&
       local.lastEditorDeviceId &&
@@ -879,7 +878,12 @@ export function mergeRemoteCollection(col, localArr, remoteDocs, uid, myDeviceId
     const neitherBasedOnOther =
       Number(remote.baseUpdatedAt || 0) !== localTs &&
       Number(local.baseUpdatedAt || 0) !== remoteTs;
-    const isTrueConflict = hasPendingLocal || (differentEditors && neitherBasedOnOther);
+    // A conflict is two devices writing the same record. Our own write still sitting
+    // in the queue is not one: its snapshot arrives before the acknowledgement, so the
+    // remote copy is an older version of the same record, written by this very device.
+    // Counting that logged a phantom entry for every quick edit and for every movement
+    // stamped by a day close.
+    const isTrueConflict = differentEditors && neitherBasedOnOther;
 
     if (remoteTs >= localTs) {
       // Remote is newer (or tie) -> remote wins
