@@ -4,7 +4,9 @@ import {
   REPAIR_STATUSES,
   createRepair,
   cancelRepair,
+  deliverRepair,
   formatMoney,
+  repairOutstanding,
   repairStatusLabel,
   repairWhatsAppMessage,
   repairsForStatus,
@@ -18,7 +20,9 @@ export default function RepairDeskView({ state, onCommit, onNotify }) {
   const hide = Boolean(state.settings?.hideAmounts);
   const [filter, setFilter] = useState('all');
   const [showForm, setShowForm] = useState(false);
-  const [form, setForm] = useState({ customerName: '', customerPhone: '', device: '', fault: '', quotedPrice: '', notes: '' });
+  const [form, setForm] = useState({ customerName: '', customerPhone: '', device: '', fault: '', quotedPrice: '', deposit: '', notes: '' });
+  const [delivering, setDelivering] = useState(null);
+  const [deliveryVault, setDeliveryVault] = useState('');
   const [partLines, setPartLines] = useState([]);
   const [error, setError] = useState('');
 
@@ -44,7 +48,7 @@ export default function RepairDeskView({ state, onCommit, onNotify }) {
       onCommit(next);
       const ticket = next.repairs[0];
       onNotify?.(`تم فتح تذكرة رقم ${ticket.ticketNumber}`, 'success');
-      setForm({ customerName: '', customerPhone: '', device: '', fault: '', quotedPrice: '', notes: '' });
+      setForm({ customerName: '', customerPhone: '', device: '', fault: '', quotedPrice: '', deposit: '', notes: '' });
       setPartLines([]);
       setShowForm(false);
     } catch (err) {
@@ -56,6 +60,18 @@ export default function RepairDeskView({ state, onCommit, onNotify }) {
     try {
       onCommit(setRepairStatus(state, repair.id, statusId));
       onNotify?.(`تذكرة ${repair.ticketNumber}: ${repairStatusLabel(statusId)}`, 'success');
+    } catch (err) {
+      onNotify?.(err.message, 'error');
+    }
+  };
+
+  const confirmDelivery = () => {
+    if (!delivering) return;
+    try {
+      const next = deliverRepair(state, delivering.id, { vaultId: deliveryVault || state.vaults[0]?.id });
+      onCommit(next);
+      onNotify?.(`تذكرة ${delivering.ticketNumber} اتسلمت والحركة اتسجلت`, 'success');
+      setDelivering(null);
     } catch (err) {
       onNotify?.(err.message, 'error');
     }
@@ -137,6 +153,19 @@ export default function RepairDeskView({ state, onCommit, onNotify }) {
             value={form.quotedPrice}
             onChange={(e) => setForm({ ...form, quotedPrice: e.target.value })}
           />
+
+          <label className="form-label">دفعة مقدمة عند الاستلام ({cur}) — اختياري</label>
+          <input
+            className="form-input"
+            type="number"
+            step="0.01"
+            min="0"
+            value={form.deposit}
+            onChange={(e) => setForm({ ...form, deposit: e.target.value })}
+          />
+          <p className="text-muted" style={{ fontSize: '0.75rem', marginTop: -4 }}>
+            سجّل الدفعة المقدمة كحركة دخل وقت ما تستلمها. الورشة بتحاسب الباقي وقت التسليم، مش الاتنين.
+          </p>
 
           <label className="form-label">
             <Package size={14} /> قطع غيار من المخزن
@@ -228,16 +257,37 @@ export default function RepairDeskView({ state, onCommit, onNotify }) {
                 السعر: {formatMoney(repair.quotedPrice, cur, hide)} · قطع: {formatMoney(repair.partsCost, cur, hide)}
                 {repair.parts?.length ? ` (${repair.parts.map((p) => `${p.name}×${p.qty}`).join('، ')})` : ''}
               </div>
+              {repair.deposit > 0 ? (
+                <div className="text-muted" style={{ fontSize: '0.85rem' }}>
+                  مقدمة: {formatMoney(repair.deposit, cur, hide)} · الباقي: {formatMoney(repairOutstanding(repair), cur, hide)}
+                </div>
+              ) : null}
+              {repair.settlementTxId ? (
+                <div className="text-green" style={{ fontSize: '0.85rem' }}>
+                  اتسجلت حركة صيانة بقيمة {formatMoney(repair.settledAmount, cur, hide)}
+                </div>
+              ) : null}
               <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 8 }}>
-                <button type="button" className="btn btn-secondary" onClick={() => changeStatus(repair, 'in_progress')}>
-                  بدء الإصلاح
-                </button>
-                <button type="button" className="btn btn-success" onClick={() => changeStatus(repair, 'ready')}>
-                  <Check size={14} /> جاهز
-                </button>
-                <button type="button" className="btn btn-secondary" onClick={() => changeStatus(repair, 'delivered')}>
-                  تم التسليم
-                </button>
+                {repair.status !== 'delivered' && repair.status !== 'canceled' ? (
+                  <>
+                    <button type="button" className="btn btn-secondary" onClick={() => changeStatus(repair, 'in_progress')}>
+                      بدء الإصلاح
+                    </button>
+                    <button type="button" className="btn btn-success" onClick={() => changeStatus(repair, 'ready')}>
+                      <Check size={14} /> جاهز
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-secondary"
+                      onClick={() => {
+                        setDelivering(repair);
+                        setDeliveryVault(state.vaults[0]?.id || '');
+                      }}
+                    >
+                      تم التسليم
+                    </button>
+                  </>
+                ) : null}
                 <button type="button" className="btn btn-success" onClick={() => sendWhatsApp(repair)}>
                   <MessageCircle size={14} /> واتساب
                 </button>
@@ -250,6 +300,28 @@ export default function RepairDeskView({ state, onCommit, onNotify }) {
                   </button>
                 ) : null}
               </div>
+              {delivering?.id === repair.id ? (
+                <div style={{ marginTop: 8, padding: 10, border: '1px dashed var(--border)', borderRadius: 10 }}>
+                  <p style={{ fontSize: '0.85rem', marginTop: 0 }}>
+                    هتتسجل حركة صيانة بقيمة {formatMoney(repairOutstanding(repair), cur, hide)} على الخزنة اللي تختارها.
+                  </p>
+                  <select className="form-input" value={deliveryVault} onChange={(e) => setDeliveryVault(e.target.value)}>
+                    {state.vaults.map((v) => (
+                      <option key={v.id} value={v.id}>
+                        {v.name}
+                      </option>
+                    ))}
+                  </select>
+                  <div style={{ display: 'flex', gap: 6, marginTop: 8 }}>
+                    <button type="button" className="btn btn-primary" onClick={confirmDelivery}>
+                      <Check size={14} /> تأكيد التسليم
+                    </button>
+                    <button type="button" className="btn btn-secondary" onClick={() => setDelivering(null)}>
+                      رجوع
+                    </button>
+                  </div>
+                </div>
+              ) : null}
             </div>
           ))
         )}

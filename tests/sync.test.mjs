@@ -785,5 +785,118 @@ resetWorld();
   check('the cancelled ticket leaves the ready list', repairsForStatus(state, 'ready').length === 0);
 }
 
+// ---------------------------------------------------------------- scenario 17
+section('17. delivering a ticket books its money exactly once');
+resetWorld();
+{
+  const {
+    createRepair, setRepairStatus, cancelRepair, deliverRepair, repairOutstanding, computeProfit
+  } = await import('../src/data/accountingEngine.js');
+  let state = {
+    ...createInitialState(),
+    products: [{ id: 'pr1', name: 'شاشة', qty: 5, buyPrice: 3000, sellPrice: 6000, createdAt: new Date().toISOString() }]
+  };
+  const cashVault = state.vaults[0].id;
+
+  state = createRepair(state, { customerPhone: '01000000000', device: 'Samsung A52', quotedPrice: 300 });
+  const plain = state.repairs[0];
+  state = deliverRepair(state, plain.id, { vaultId: cashVault });
+  let delivered = state.repairs.find((r) => r.id === plain.id);
+  check('delivery posts one income movement', state.transactions.length === 1, String(state.transactions.length));
+  check('the movement is a maintenance entry', state.transactions[0]?.type === 'maintenance', state.transactions[0]?.type);
+  check('the movement carries the agreed price in piastres', state.transactions[0]?.amount === 30000, String(state.transactions[0]?.amount));
+  check('the money lands in the chosen vault', state.vaults.find((v) => v.id === cashVault).balance === 30000, String(state.vaults.find((v) => v.id === cashVault).balance));
+  check('the ticket is marked delivered and settled', delivered.status === 'delivered' && Boolean(delivered.settlementTxId));
+  check('the movement points back at the ticket', state.transactions[0]?.repairId === plain.id);
+
+  const beforeSecond = { tx: state.transactions.length, balance: state.vaults.find((v) => v.id === cashVault).balance };
+  state = deliverRepair(state, plain.id, { vaultId: cashVault });
+  state = deliverRepair(state, plain.id, { vaultId: cashVault });
+  check('delivering twice posts nothing more', state.transactions.length === beforeSecond.tx && state.vaults.find((v) => v.id === cashVault).balance === beforeSecond.balance);
+
+  let backToReadyThrew = false;
+  try { setRepairStatus(state, plain.id, 'ready'); } catch { backToReadyThrew = true; }
+  check('a delivered ticket cannot go back to ready', backToReadyThrew === true);
+
+  let cancelDeliveredThrew = false;
+  try { cancelRepair(state, plain.id); } catch { cancelDeliveredThrew = true; }
+  check('a delivered ticket cannot be cancelled', cancelDeliveredThrew === true);
+
+  // Parts cost reaches profit, once.
+  let withParts = createRepair(state, {
+    customerPhone: '01111111111', device: 'iPhone 11', quotedPrice: 65, parts: [{ productId: 'pr1', qty: 2 }]
+  });
+  const partsTicket = withParts.repairs[0];
+  withParts = deliverRepair(withParts, partsTicket.id, { vaultId: cashVault });
+  const profit = computeProfit(withParts);
+  check('repair revenue is in revenue', profit.revenue === 30000 + 6500, String(profit.revenue));
+  check('repair parts cost is subtracted once', profit.parts === 6000, String(profit.parts));
+  check('repair profit is price minus parts', profit.profit === 30000 + 6500 - 6000, String(profit.profit));
+
+  // A deposit taken at drop-off is not posted again on delivery.
+  let withDeposit = createRepair(withParts, { customerPhone: '01222222222', device: 'Redmi', quotedPrice: 300, deposit: 100 });
+  const depositTicket = withDeposit.repairs[0];
+  check('the deposit is stored in piastres', depositTicket.deposit === 10000, String(depositTicket.deposit));
+  check('only the rest is due at delivery', repairOutstanding(depositTicket) === 20000, String(repairOutstanding(depositTicket)));
+  const balanceBeforeDepositDelivery = withDeposit.vaults.find((v) => v.id === cashVault).balance;
+  withDeposit = deliverRepair(withDeposit, depositTicket.id, { vaultId: cashVault });
+  check('delivery posts only the outstanding balance', withDeposit.transactions[0].amount === 20000, String(withDeposit.transactions[0].amount));
+  check('the vault grows by the outstanding balance only', withDeposit.vaults.find((v) => v.id === cashVault).balance === balanceBeforeDepositDelivery + 20000);
+
+  // Fully paid at drop-off: no cash moves on delivery, but the parts cost still counts.
+  let fullyPaid = createRepair(withDeposit, { customerPhone: '01333333333', device: 'Oppo', quotedPrice: 300, deposit: 300 });
+  const fullyPaidTicket = fullyPaid.repairs[0];
+  const balanceBeforeFull = fullyPaid.vaults.find((v) => v.id === cashVault).balance;
+  fullyPaid = deliverRepair(fullyPaid, fullyPaidTicket.id, { vaultId: cashVault });
+  check('a fully prepaid ticket moves no cash on delivery', fullyPaid.vaults.find((v) => v.id === cashVault).balance === balanceBeforeFull);
+  check('a fully prepaid ticket still books its settlement', fullyPaid.repairs.find((r) => r.id === fullyPaidTicket.id).status === 'delivered');
+
+  // Delivery without a usable vault is refused, not silently dropped.
+  let noVaultThrew = false;
+  try {
+    const t = createRepair(fullyPaid, { customerPhone: '01444444444', device: 'Nokia', quotedPrice: 50 });
+    deliverRepair(t, t.repairs[0].id, { vaultId: 'nope' });
+  } catch { noVaultThrew = true; }
+  check('delivery into a missing vault is refused', noVaultThrew === true);
+}
+
+// ---------------------------------------------------------------- scenario 18
+section('18. a cancelled ticket stays cancelled');
+resetWorld();
+{
+  const { createRepair, setRepairStatus, cancelRepair } = await import('../src/data/accountingEngine.js');
+  let state = {
+    ...createInitialState(),
+    products: [{ id: 'pr1', name: 'شاشة', qty: 5, buyPrice: 3000, sellPrice: 6000, createdAt: new Date().toISOString() }]
+  };
+  state = createRepair(state, { customerPhone: '01000000000', device: 'Samsung', quotedPrice: 300, parts: [{ productId: 'pr1', qty: 1 }] });
+  const ticket = state.repairs[0];
+  state = cancelRepair(state, ticket.id);
+  check('cancelling returns the part once', state.products[0].qty === 5, String(state.products[0].qty));
+
+  let reviveThrew = false;
+  try { setRepairStatus(state, ticket.id, 'ready'); } catch { reviveThrew = true; }
+  check('a cancelled ticket cannot be marked ready', reviveThrew === true);
+
+  let progressThrew = false;
+  try { setRepairStatus(state, ticket.id, 'in_progress'); } catch { progressThrew = true; }
+  check('a cancelled ticket cannot go back to in progress', progressThrew === true);
+
+  let deliverThrew = false;
+  try { setRepairStatus(state, ticket.id, 'delivered', { vaultId: state.vaults[0].id }); } catch { deliverThrew = true; }
+  check('a cancelled ticket cannot be delivered', deliverThrew === true);
+
+  state = cancelRepair(state, ticket.id);
+  check('cancelling again returns nothing more', state.products[0].qty === 5, String(state.products[0].qty));
+  check('the cancelled ticket stays cancelled', state.repairs[0].status === 'canceled');
+
+  // Cancelling through the status path still goes through the stock return.
+  state = createRepair(state, { customerPhone: '01111111111', device: 'Oppo', quotedPrice: 100, parts: [{ productId: 'pr1', qty: 2 }] });
+  const second = state.repairs[0];
+  check('the second ticket took its parts', state.products[0].qty === 3, String(state.products[0].qty));
+  state = setRepairStatus(state, second.id, 'canceled');
+  check('cancelling by status returns the parts too', state.products[0].qty === 5, String(state.products[0].qty));
+}
+
 console.log(`\n${failures === 0 ? 'ALL PASS' : `${failures} FAILING`}`);
 process.exitCode = failures === 0 ? 0 : 1;

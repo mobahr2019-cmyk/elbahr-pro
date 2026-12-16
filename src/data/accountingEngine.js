@@ -31,7 +31,8 @@ const MONEY_FIELDS = {
   parties: ['balance'],
   products: ['buyPrice', 'sellPrice'],
   batches: ['totalIncome', 'totalExpense', 'netProfit', 'cashSnapshot', 'banksSnapshot'],
-  damages: ['totalLoss', 'buyPrice']
+  damages: ['totalLoss', 'buyPrice'],
+  repairs: ['quotedPrice', 'partsCost', 'deposit', 'settledAmount']
 };
 const MONEY_SETTINGS = ['goldPricePerGram', 'monthlyGoal'];
 const PRE_MIGRATION_BACKUP_KEY = 'hesabati_pre_piastres_backup_v1';
@@ -63,6 +64,13 @@ export function convertCollectionMoney(collection, records, direction) {
     const next = { ...record };
     for (const field of fields) {
       if (field in next) next[field] = convertMoney(next[field], direction);
+    }
+    if (collection === 'repairs' && Array.isArray(next.parts)) {
+      next.parts = next.parts.map((part) => ({
+        ...part,
+        unitCost: 'unitCost' in part ? convertMoney(part.unitCost, direction) : part.unitCost,
+        lineCost: 'lineCost' in part ? convertMoney(part.lineCost, direction) : part.lineCost
+      }));
     }
     if (collection === 'transactions' && Array.isArray(next.items)) {
       next.items = next.items.map((item) => ({
@@ -627,8 +635,12 @@ export function createRepair(state, payload) {
     device,
     fault: String(payload.fault || '').trim(),
     quotedPrice: toMinor(payload.quotedPrice),
+    deposit: toMinor(payload.deposit),
     parts,
     partsCost: roundMoney(partsCost),
+    settledAt: '',
+    settlementTxId: '',
+    settledAmount: 0,
     notes: String(payload.notes || '').trim(),
     employeeId: payload.employeeId || '',
     createdAt: now,
@@ -639,10 +651,24 @@ export function createRepair(state, payload) {
   return { ...state, ...cols };
 }
 
-export function setRepairStatus(state, repairId, statusId) {
+// A ticket ends in one of two places: delivered (money posted, parts stay out) or
+// cancelled (parts back on the shelf). Neither one can be left again, because either
+// one already moved something real - stock or money - that a second move would double.
+export function setRepairStatus(state, repairId, statusId, options = {}) {
   const repair = (state.repairs || []).find((r) => r.id === repairId);
   if (!repair) throw new Error('التذكرة غير موجودة');
   if (!REPAIR_STATUSES.some((s) => s.id === statusId)) throw new Error('حالة غير معروفة');
+
+  if (repair.status === 'canceled') {
+    throw new Error('التذكرة ملغية — القطع رجعت للمخزن ومفيش رجوع بعد الإلغاء');
+  }
+  if (statusId === 'canceled') return cancelRepair(state, repairId);
+  if (statusId === 'delivered') return deliverRepair(state, repairId, options);
+
+  if (repair.status === 'delivered' || repair.settlementTxId) {
+    throw new Error('التذكرة مسلّمة ومقفولة — الحركة المالية اتسجلت خلاص');
+  }
+
   const now = new Date().toISOString();
   return {
     ...state,
@@ -654,11 +680,84 @@ export function setRepairStatus(state, repairId, statusId) {
   };
 }
 
+// What the customer still owes on a ticket: the agreed price minus anything already
+// paid at drop-off. The desk books money once, on delivery, for exactly this much.
+export function repairOutstanding(repair) {
+  const quoted = Number(repair?.quotedPrice) || 0;
+  const deposit = Number(repair?.deposit) || 0;
+  return Math.max(0, quoted - deposit);
+}
+
+// Handing the device back is the moment the repair earns its money. One maintenance
+// movement is posted against the chosen vault, carrying the ticket's parts cost so the
+// profit figure subtracts it once. The settlement is stamped on the ticket, so pressing
+// the button again posts nothing.
+export function deliverRepair(state, repairId, { vaultId, dateKey } = {}) {
+  const repair = (state.repairs || []).find((r) => r.id === repairId);
+  if (!repair) throw new Error('التذكرة غير موجودة');
+  if (repair.status === 'canceled') throw new Error('التذكرة ملغية — مينفعش تتسلم');
+  if (repair.settlementTxId || repair.status === 'delivered') return state;
+
+  const vault = state.vaults.find((v) => v.id === (vaultId || state.vaults[0]?.id));
+  if (!vault) throw new Error('الخزنة أو البنك المختار غير موجود');
+
+  const now = new Date().toISOString();
+  const dKey = dateKey || todayDateKey();
+  const amount = repairOutstanding(repair);
+  const tx = {
+    id: uid('tx'),
+    createdAt: now,
+    dateKey: dKey,
+    monthKey: monthKeyFromDate(dKey),
+    batchId: null,
+    type: 'maintenance',
+    title: `صيانة تذكرة #${repair.ticketNumber} — ${repair.device}`,
+    amount,
+    paymentMethod: 'cash',
+    vaultId: vault.id,
+    toVaultId: '',
+    partyId: '',
+    partyName: repair.customerName || '',
+    brand: '',
+    deviceModel: repair.device || '',
+    fault: repair.fault || '',
+    partsCost: Number(repair.partsCost) || 0,
+    maintenanceStatus: 'done',
+    employeeId: repair.employeeId || '',
+    employeeName: state.employees?.find((e) => e.id === repair.employeeId)?.name || '',
+    items: [],
+    notes: repair.deposit > 0 ? `دفعة مقدمة ${fromMinor(repair.deposit)} ج.م` : '',
+    repairId: repair.id,
+    repairStage: 'settlement'
+  };
+
+  const cols = cloneCollections(state);
+  applyTransactionEffects(cols, tx, 1);
+  cols.transactions = [tx, ...cols.transactions];
+  cols.repairs = (state.repairs || []).map((r) =>
+    r.id === repairId
+      ? {
+          ...r,
+          status: 'delivered',
+          updatedAt: now,
+          settledAt: now,
+          settlementTxId: tx.id,
+          settledAmount: amount,
+          history: [...(r.history || []), { status: 'delivered', at: now, txId: tx.id }]
+        }
+      : r
+  );
+  return { ...state, ...cols };
+}
+
 // Cancelling a ticket puts its parts back on the shelf; delivering it keeps them out.
 export function cancelRepair(state, repairId) {
   const repair = (state.repairs || []).find((r) => r.id === repairId);
   if (!repair) throw new Error('التذكرة غير موجودة');
-  if (repair.status === 'delivered') throw new Error('التذكرة مسلّمة بالفعل');
+  if (repair.status === 'canceled') return state;
+  if (repair.status === 'delivered' || repair.settlementTxId) {
+    throw new Error('التذكرة مسلّمة بالفعل — امسح حركة الصيانة الأول لو لازم ترجع');
+  }
   const cols = cloneCollections(state);
   for (const line of repair.parts || []) {
     const index = cols.products.findIndex((p) => p.id === line.productId);
