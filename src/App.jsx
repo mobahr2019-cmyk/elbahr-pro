@@ -66,6 +66,7 @@ import {
   getConflicts,
   getSyncQueue,
   mergeRemoteCollection,
+  purgeNoiseConflicts,
   runIdempotentMigrationV2,
   stopShopSyncV2,
   subscribeShopV2,
@@ -201,6 +202,9 @@ export default function App() {
 
     // 2. Flush any persistent offline mutations queued before reload/reconnect
     await triggerQueueFlush(uid);
+
+    // 2b. Delete the conflict documents the old comparison left behind in the cloud
+    purgeNoiseConflicts(uid).catch(() => {});
 
     // 3. Subscribe per-collection onSnapshot under shops/{uid}/{col}
     subscribeShopV2(uid, {

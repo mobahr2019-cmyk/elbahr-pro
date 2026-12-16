@@ -6,6 +6,7 @@
 
 import {
   collection,
+  deleteDoc,
   doc,
   getDoc,
   getDocs,
@@ -279,6 +280,29 @@ export function mergeRemoteConflicts(remoteConflicts, uid = null) {
     .slice(0, 50);
   writeJson(CONFLICTS_KEY, merged);
   return merged;
+}
+
+// Remove conflict documents that the old comparison produced, so a shop does not keep
+// dead rows in Firestore for ever. Runs once per load and only touches entries that are
+// resolved, phantom, or older than this build's cutover.
+export async function purgeNoiseConflicts(uid) {
+  if (!uid) return { deleted: 0 };
+  try {
+    const { db } = getFirebaseInstances();
+    const cutover = conflictCutover();
+    const snap = await getDocs(collection(db, 'shops', uid, 'conflicts'));
+    let deleted = 0;
+    for (const docSnap of snap.docs) {
+      const data = { ...docSnap.data(), id: docSnap.id };
+      const noise = Boolean(data.resolved) || conflictIsNoise(data, cutover);
+      if (!noise) continue;
+      await deleteDoc(doc(db, 'shops', uid, 'conflicts', docSnap.id));
+      deleted += 1;
+    }
+    return { deleted };
+  } catch {
+    return { deleted: 0 };
+  }
 }
 
 export function clearAllConflicts() {
