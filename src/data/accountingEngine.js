@@ -197,6 +197,9 @@ function applyTransactionEffects(cols, tx, direction = 1) {
     case 'income':
     case 'maintenance': {
       if (tx.paymentMethod === 'credit') {
+        if (direction === 1 && !tx.partyId) {
+          throw new Error('لازم تختار العميل في الحركة الآجلة');
+        }
         if (tx.partyId) adjustParty(cols.parties, tx.partyId, amt * direction);
       } else {
         if (tx.vaultId) adjustVault(cols.vaults, tx.vaultId, amt * direction, !enforceGuard);
@@ -220,8 +223,10 @@ function applyTransactionEffects(cols, tx, direction = 1) {
         }
       }
       if (tx.paymentMethod === 'credit') {
-        if (!tx.partyId) throw new Error('لازم تختار العميل في البيع الآجل');
-        adjustParty(cols.parties, tx.partyId, amt * direction);
+        if (direction === 1 && !tx.partyId) {
+          throw new Error('لازم تختار العميل في الحركة الآجلة');
+        }
+        if (tx.partyId) adjustParty(cols.parties, tx.partyId, amt * direction);
       } else {
         if (tx.vaultId) adjustVault(cols.vaults, tx.vaultId, amt * direction, !enforceGuard);
       }
