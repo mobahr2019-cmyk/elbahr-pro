@@ -714,7 +714,10 @@ export function createRepair(state, payload) {
     settlementTxId: '',
     settledAmount: 0,
     notes: String(payload.notes || '').trim(),
-    employeeId: payload.employeeId || '',
+    // Every ticket carries the person who opened it; a shop with one employee still gets
+    // a name on the ticket instead of a blank.
+    employeeId: payload.employeeId || state.employees?.[0]?.id || '',
+    employeeName: state.employees?.find((e) => e.id === (payload.employeeId || state.employees?.[0]?.id))?.name || '',
     createdAt: now,
     updatedAt: now,
     history: [{ status: 'new', at: now }]

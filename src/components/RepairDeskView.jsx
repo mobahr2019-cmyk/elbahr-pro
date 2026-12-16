@@ -15,7 +15,7 @@ import {
 
 const FILTERS = [{ id: 'all', label: 'الكل' }, ...REPAIR_STATUSES];
 
-export default function RepairDeskView({ state, onCommit, onNotify, canDeliver = true, canCancel = true }) {
+export default function RepairDeskView({ state, onCommit, onNotify, employeeId = '', canDeliver = true, canCancel = true }) {
   const cur = state.settings?.currency || 'ج.م';
   const hide = Boolean(state.settings?.hideAmounts);
   const [filter, setFilter] = useState('all');
@@ -44,7 +44,7 @@ export default function RepairDeskView({ state, onCommit, onNotify, canDeliver =
     event.preventDefault();
     setError('');
     try {
-      const next = createRepair(state, { ...form, parts: partLines });
+      const next = createRepair(state, { ...form, parts: partLines, employeeId });
       onCommit(next);
       const ticket = next.repairs[0];
       onNotify?.(`تم فتح تذكرة رقم ${ticket.ticketNumber}`, 'success');

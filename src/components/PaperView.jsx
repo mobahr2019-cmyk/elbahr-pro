@@ -159,6 +159,9 @@ export function DayCloseSheet({ state, batch, onClose }) {
   const text = dayCloseReportText(state, batch);
   const shop = (state.settings?.shopName || '').trim();
   const txs = (state.transactions || []).filter((t) => t.batchId === batch.id);
+  const partsOfDay = txs
+    .filter((t) => t.type === 'maintenance')
+    .reduce((sum, t) => sum + (Number(t.partsCost) || 0), 0);
 
   return (
     <PaperShell title={`تقرير تقفيل اليوم #${batch.number}`} text={text} onClose={onClose}>
@@ -187,6 +190,12 @@ export function DayCloseSheet({ state, batch, onClose }) {
         <span>الصافي</span>
         <strong>{formatMoney(batch.netProfit, cur, hide)}</strong>
       </div>
+      {partsOfDay > 0 ? (
+        <div className="paper-line">
+          <span>تكلفة قطع الغيار</span>
+          <span>{formatMoney(partsOfDay, cur, hide)}</span>
+        </div>
+      ) : null}
       <div className="paper-line">
         <span>الكاش في الخزنة</span>
         <span>{formatMoney(batch.cashSnapshot, cur, hide)}</span>

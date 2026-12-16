@@ -1088,5 +1088,24 @@ resetWorld();
   check('the clock clears when the base drops below the nisab', dropped.settings.zakatHawlStart === 0);
 }
 
+// ---------------------------------------------------------------- scenario 24
+section('24. a ticket names the person who opened it');
+resetWorld();
+{
+  const { createRepair } = await import('../src/data/accountingEngine.js');
+  const shop = {
+    ...createInitialState(),
+    employees: [
+      { id: 'emp_owner', name: 'صاحب المحل', role: 'مدير', active: true },
+      { id: 'emp_2', name: 'أحمد', role: 'بائع', active: true }
+    ]
+  };
+  const bySeller = createRepair(shop, { customerPhone: '01000000000', device: 'Samsung', employeeId: 'emp_2' });
+  check('the ticket carries the employee who opened it', bySeller.repairs[0].employeeId === 'emp_2', bySeller.repairs[0].employeeId);
+  check('and his name, so the list reads right', bySeller.repairs[0].employeeName === 'أحمد', bySeller.repairs[0].employeeName);
+  const noOne = createRepair(shop, { customerPhone: '01000000000', device: 'Nokia' });
+  check('a ticket is never left unattributed', Boolean(noOne.repairs[0].employeeId), noOne.repairs[0].employeeId);
+}
+
 console.log(`\n${failures === 0 ? 'ALL PASS' : `${failures} FAILING`}`);
 process.exitCode = failures === 0 ? 0 : 1;

@@ -936,14 +936,6 @@ export default function App() {
     if (sessionUser && activeEmployeeId !== sessionUser.id) setActiveEmployeeId(sessionUser.id);
   }, [sessionUser?.id]);
 
-  // A role can change under a running session; a screen the role cannot reach must not
-  // stay open behind it.
-  useEffect(() => {
-    if ((activeTab === 'reports' || activeTab === 'zakat') && !can(accessRole, 'view_reports')) {
-      setActiveTab('home');
-    }
-  }, [activeTab, accessRole]);
-
   const needsBackupReminder =
     hasShopData(state) &&
     (!state.settings.lastBackupAt || Date.now() - Number(state.settings.lastBackupAt) >= SEVEN_DAYS_MS);
@@ -1045,7 +1037,7 @@ export default function App() {
               <span className="pill-badge green">التفعيل: {formatExpiryArabic(licenseStatus.license?.expiresAt)}</span>
               <span className="pill-badge gold">
                 <UserCircle2 size={13} />
-                الوردية: {activeEmployee?.name || 'صاحب المحل'}
+                الوردية: {sessionUser?.name || activeEmployee?.name || 'صاحب المحل'}
               </span>
               <span className="pill-badge">
                 <Cloud size={12} /> {syncStatus.label}
@@ -1426,6 +1418,7 @@ export default function App() {
         {activeTab === 'repairs' && (
           <RepairDeskView
             state={state}
+            employeeId={activeEmployeeId}
             onCommit={commitState}
             onNotify={notify}
             canDeliver={allow('sales')}
@@ -1497,8 +1490,12 @@ export default function App() {
                 notify('مش من حقك تفتح وردية حد تاني', 'error');
                 return;
               }
+              // The shift and the session are the same person: switching one switches the
+              // other, so what the header says and what the records say always agree.
+              setSessionUserId(id);
+              setSessionUserIdState(id);
               setActiveEmployeeId(id);
-              notify(`تم تفعيل وردية الموظف: ${emp.name}`, 'success');
+              notify(`الوردية بقت باسم: ${emp.name} — ${roleLabel(resolveAccessRole(state, emp))}`, 'success');
             }}
             onSaveParty={(party) => commitState((p) => ({ ...p, parties: [party, ...p.parties] }))}
             onSaveEmployee={(emp) => commitState((p) => ({ ...p, employees: [...p.employees, emp] }))}

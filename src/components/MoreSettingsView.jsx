@@ -17,6 +17,7 @@ import {
   UserCircle2
 } from 'lucide-react';
 import { roleLabel } from '../data/accountingEngine';
+import { verifyPin } from '../utils/users';
 import {
   DEFAULT_DEVELOPER_NAME,
   DEFAULT_SUPPORT_DISPLAY,
@@ -58,6 +59,9 @@ export default function MoreSettingsView({
   onSwitchUser
 }) {
   const [shopName, setShopName] = useState(state.settings.shopName || 'محلي');
+  const [switchPin, setSwitchPin] = useState('');
+  const [switchAsking, setSwitchAsking] = useState(false);
+  const [switchError, setSwitchError] = useState('');
   const [currency, setCurrency] = useState(state.settings.currency || 'ج.م');
   const [monthlyGoal, setMonthlyGoal] = useState(String(state.settings.monthlyGoal || 25000));
 
@@ -101,10 +105,53 @@ export default function MoreSettingsView({
             <span className="text-muted">الاسم</span>
             <strong>{currentUser.name}</strong>
           </div>
-          {pinGateOn ? (
-            <button className="btn btn-secondary btn-block" style={{ marginTop: 8 }} onClick={onSwitchUser}>
+          {pinGateOn && !switchAsking ? (
+            <button
+              className="btn btn-secondary btn-block"
+              style={{ marginTop: 8 }}
+              onClick={() => {
+                setSwitchError('');
+                setSwitchPin('');
+                if (currentUser?.pinHash) setSwitchAsking(true);
+                else onSwitchUser?.();
+              }}
+            >
               <LogOut size={15} /> تغيير المستخدم
             </button>
+          ) : null}
+          {switchAsking ? (
+            <div style={{ marginTop: 8 }}>
+              <div className="tx-sub" style={{ marginBottom: 4 }}>اكتب رقمك السري قبل الخروج من الوردية.</div>
+              <div style={{ display: 'flex', gap: 6 }}>
+                <input
+                  className="form-input"
+                  type="password"
+                  inputMode="numeric"
+                  placeholder="••••"
+                  value={switchPin}
+                  onChange={(e) => setSwitchPin(e.target.value)}
+                />
+                <button
+                  className="mini-btn"
+                  onClick={async () => {
+                    const ok = await verifyPin(switchPin, currentUser);
+                    if (!ok) {
+                      setSwitchError('الرقم السري غلط');
+                      return;
+                    }
+                    setSwitchAsking(false);
+                    setSwitchPin('');
+                    onSwitchUser?.();
+                  }}
+                >
+                  خروج من الوردية
+                </button>
+                <button className="mini-btn" onClick={() => { setSwitchAsking(false); setSwitchPin(''); setSwitchError(''); }}>
+                  إلغاء
+                </button>
+              </div>
+              {switchError ? <p className="text-red" style={{ fontSize: '0.78rem', margin: '4px 0 0' }}>{switchError}</p> : null}
+            </div>
           ) : null}
         </div>
       ) : null}
