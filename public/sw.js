@@ -8,7 +8,16 @@
 
 const BUILD_ID = '__BUILD_ID__';
 const CACHE_NAME = `elbahr-pro-${BUILD_ID}`;
-const PRECACHE = ['/', '/index.html', '/manifest.webmanifest', '/icon.svg'];
+const PRECACHE = [
+  '/',
+  '/index.html',
+  '/manifest.webmanifest',
+  '/icon.svg',
+  '/fonts/cairo.css',
+  '/fonts/cairo-1.woff2',
+  '/fonts/cairo-2.woff2',
+  '/fonts/cairo-3.woff2'
+];
 
 self.addEventListener('install', (event) => {
   event.waitUntil(

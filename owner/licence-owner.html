@@ -75,6 +75,35 @@
     <div class="msg" id="issueMsg"></div>
 
     <hr style="border-color:#232833;margin:18px 0" />
+    <strong>كود تفعيل بدون إنترنت (موقّع)</strong>
+    <div class="msg muted">الصق مفتاح التوقيع مرة واحدة (64 حرف hex من الخزنة). المفتاح يفضل في المتصفح ده بس، ومش بيتبعت لأي مكان.</div>
+    <div class="row">
+      <div style="flex:2 1 320px"><label>مفتاح التوقيع (hex)</label><input id="signKey" dir="ltr" placeholder="64 hex characters" /></div>
+      <div style="flex:0 1 150px"><label>&nbsp;</label><button class="ghost" id="saveKey">حفظ المفتاح</button></div>
+    </div>
+    <div class="msg" id="keyMsg"></div>
+    <div class="row" style="margin-top:10px">
+      <div><label>كود الجهاز</label><input id="signDevice" dir="ltr" placeholder="XXXX-XXXX-XXXX-XXXX" /></div>
+      <div><label>المدة</label>
+        <select id="signPlan">
+          <option value="1H">ساعة واحدة</option>
+          <option value="1D">يوم واحد</option>
+          <option value="7D">أسبوع</option>
+          <option value="1M">شهر</option>
+          <option value="1Y">سنة</option>
+          <option value="PM" selected>دائم</option>
+        </select>
+      </div>
+    </div>
+    <div class="row">
+      <div><label>اسم المحل (اختياري)</label><input id="signShop" /></div>
+      <div style="flex:0 1 170px"><label>&nbsp;</label><button id="signCode">توليد الكود</button></div>
+    </div>
+    <div class="msg" id="signMsg"></div>
+    <textarea id="signOut" dir="ltr" rows="3" readonly style="margin-top:10px;font-family:monospace;font-size:.75rem"></textarea>
+    <button class="ghost" id="copyCode">نسخ الكود</button>
+
+    <hr style="border-color:#232833;margin:18px 0" />
     <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
       <strong>التراخيص المسجلة</strong>
       <button class="ghost" id="reload">تحديث القائمة</button>
@@ -211,6 +240,89 @@ $('issue').onclick = async () => {
     loadList();
   } catch (err) {
     say('issueMsg', `فشل الإصدار: ${err.code || err.message}\nلو الرسالة permission-denied فالحساب ده مش مالك — ابعت الـ uid للمهندس.`, 'err');
+  }
+};
+
+// --- Signed offline codes ------------------------------------------------
+// The public half is public; the private scalar comes from his vault and is kept only
+// in this browser's localStorage.
+const SIGNING_PUBLIC = {
+  kty: 'EC',
+  crv: 'P-256',
+  x: 'YJIAB0TqqUNvbuff_HU85QyW4529FR7XPCgHJgz6Qms',
+  y: 'Q1M_0sw0g-GBcgy6xXGb9ZjMkUnYQJPblFR3OBbYi9U'
+};
+const KEY_STORE = 'elbahr_signing_key_hex';
+
+function hexToBytes(hex) {
+  const clean = hex.trim().replace(/[^0-9a-fA-F]/g, '');
+  if (clean.length !== 64) throw new Error('المفتاح لازم يكون 64 حرف hex');
+  const bytes = new Uint8Array(32);
+  for (let i = 0; i < 32; i += 1) bytes[i] = parseInt(clean.substr(i * 2, 2), 16);
+  return bytes;
+}
+
+function bytesToB64url(bytes) {
+  let binary = '';
+  bytes.forEach((b) => { binary += String.fromCharCode(b); });
+  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+async function importSigningKey(hex) {
+  const d = bytesToB64url(hexToBytes(hex));
+  const jwk = { ...SIGNING_PUBLIC, d, ext: true, key_ops: ['sign'] };
+  return crypto.subtle.importKey('jwk', jwk, { name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign']);
+}
+
+const storedKey = localStorage.getItem(KEY_STORE) || '';
+if (storedKey) {
+  $('signKey').value = storedKey;
+  say('keyMsg', 'المفتاح محفوظ في المتصفح ده.', 'ok');
+}
+
+$('saveKey').onclick = () => {
+  try {
+    hexToBytes($('signKey').value);
+    localStorage.setItem(KEY_STORE, $('signKey').value.trim());
+    say('keyMsg', 'تم حفظ المفتاح في المتصفح ده.', 'ok');
+  } catch (err) {
+    say('keyMsg', err.message, 'err');
+  }
+};
+
+$('signCode').onclick = async () => {
+  const code = $('signDevice').value.trim().toUpperCase().replace(/\s+/g, '');
+  if (!/^[A-Z0-9]{4}-[A-Z0-9]{4}-[A-Z0-9]{4}-[A-Z0-9]{4}$/.test(code)) {
+    say('signMsg', 'كود الجهاز غير صحيح', 'err');
+    return;
+  }
+  const hex = localStorage.getItem(KEY_STORE) || $('signKey').value;
+  if (!hex) {
+    say('signMsg', 'الصق مفتاح التوقيع واحفظه الأول', 'err');
+    return;
+  }
+  try {
+    const key = await importSigningKey(hex);
+    const plan = $('signPlan').value;
+    const ms = planMs[plan];
+    const now = Date.now();
+    const payload = { d: code, p: plan, e: ms === 0 ? 0 : now + ms, i: now, s: $('signShop').value.trim() };
+    const body = bytesToB64url(new TextEncoder().encode(JSON.stringify(payload)));
+    const signature = await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, key, new TextEncoder().encode(`v1.${body}`));
+    const token = `v1.${body}.${bytesToB64url(new Uint8Array(signature))}`;
+    $('signOut').value = token;
+    say('signMsg', 'الكود جاهز — ابعته للعميل يلصقه في شاشة التفعيل.', 'ok');
+  } catch (err) {
+    say('signMsg', `تعذر التوقيع: ${err.message}`, 'err');
+  }
+};
+
+$('copyCode').onclick = async () => {
+  try {
+    await navigator.clipboard.writeText($('signOut').value);
+    say('signMsg', 'تم النسخ.', 'ok');
+  } catch {
+    say('signMsg', 'انسخ الكود يدوياً.', 'err');
   }
 };
 
