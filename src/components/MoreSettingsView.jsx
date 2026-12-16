@@ -35,9 +35,12 @@ export default function MoreSettingsView({
   licenseStatus,
   syncStatus,
   cloudUid,
+  pendingSyncCount = 0,
+  conflictsCount = 0,
   onNavigate,
   onUpdateSettings,
   onManualSyncNow,
+  onOpenConflicts,
   onOpenCloudLink,
   onRequestLogout,
   onOpenAdmin,
@@ -133,8 +136,20 @@ export default function MoreSettingsView({
         <div className="stat-row">
           <span className="text-muted">نوع الاتصال</span>
           <span className={cloudUid ? 'text-green' : 'text-gold'}>
-            {cloudUid ? 'متصل بالسحابة — يتزامن من أي شبكة' : 'محلي فقط (سجّل حساب سحابي للمزامنة)'}
+            {cloudUid ? 'متصل بالسحابة — مزامنة سجل بسجل' : 'محلي فقط (سجّل حساب سحابي للمزامنة)'}
           </span>
+        </div>
+        {pendingSyncCount > 0 && (
+          <div className="stat-row">
+            <span className="text-muted">طابور الرفع الأوفلاين</span>
+            <strong className="text-gold">{pendingSyncCount} تعديل بالانتظار</strong>
+          </div>
+        )}
+        <div className="stat-row">
+          <span className="text-muted">سجل تعارضات المزامنة</span>
+          <button type="button" className="mini-btn" onClick={onOpenConflicts}>
+            {conflictsCount > 0 ? `عرض التعارضات (${conflictsCount})` : 'لا توجد تعارضات'}
+          </button>
         </div>
         <p style={{ fontSize: '0.79rem', color: 'var(--muted)', margin: '8px 0 12px' }}>
           افتح نفس الرابط من موبايلك أو أي جهاز تاني واختار «تسجيل دخول» بنفس اسم المستخدم والباسورد — كل حركة هتظهر لحظياً بين الأجهزة على أي شبكة إنترنت.

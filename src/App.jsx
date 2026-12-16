@@ -56,11 +56,21 @@ import {
 } from './utils/licensing';
 import {
   logoutCloudAccount,
-  onCloudAuthChange,
-  pushStateToCloud,
-  startCloudSync,
-  stopCloudSync
+  onCloudAuthChange
 } from './utils/firebaseSync';
+import {
+  dismissConflictEntry,
+  enqueueMutations,
+  extractRecordMutations,
+  flushSyncQueue,
+  getConflicts,
+  getSyncQueue,
+  mergeRemoteCollection,
+  runIdempotentMigrationV2,
+  stopShopSyncV2,
+  subscribeShopV2,
+  uploadLocalStateToV2
+} from './utils/syncEngineV2';
 import ActivationScreen from './components/ActivationScreen';
 import AdminKeygenModal from './components/AdminKeygenModal';
 import CreateAccountScreen from './components/CreateAccountScreen';
@@ -115,13 +125,17 @@ export default function App() {
   const [logoutModal, setLogoutModal] = useState(false);
   const [logoutBackedUp, setLogoutBackedUp] = useState(false);
   const [logoutForceConfirm, setLogoutForceConfirm] = useState(false);
+  const [conflicts, setConflicts] = useState(() => getConflicts());
+  const [showConflictsModal, setShowConflictsModal] = useState(false);
+  const [pendingSyncCount, setPendingSyncCount] = useState(() => getSyncQueue().length);
+  const [visibleTxLimit, setVisibleTxLimit] = useState(100);
 
   // Sync & Toast
   const [cloudUid, setCloudUid] = useState(null);
   const [syncStatus, setSyncStatus] = useState({ state: 'offline', label: 'محلي فقط' });
   const [toast, setToast] = useState(null);
-  const applyingRemoteRef = useRef(false);
   const syncPausedRef = useRef(false);
+  const myDeviceIdRef = useRef(getOrCreateDeviceCode());
 
   const notify = (msg, kind = 'info') => {
     setToast({ msg, kind });
@@ -147,39 +161,103 @@ export default function App() {
     return () => clearInterval(id);
   }, []);
 
-  const beginLiveCloudSync = (uid) => {
-    startCloudSync(
-      uid,
-      (remote) => {
-        if (syncPausedRef.current) return;
-        if (!remote || typeof remote !== 'object') return;
+  const refreshQueueCount = (uid = cloudUid) => {
+    setPendingSyncCount(getSyncQueue(uid || null).length);
+  };
+
+  const triggerQueueFlush = async (uid) => {
+    if (!uid || syncPausedRef.current) return;
+    const res = await flushSyncQueue(uid, setSyncStatus, {
+      onConflict: () => {
+        setConflicts(getConflicts());
+      },
+      onRemoteDeleteWins: (col, id) => {
         setState((local) => {
-          // Never auto-overwrite local data if user hasn't linked this exact cloud UID yet
+          const curArr = Array.isArray(local[col]) ? local[col] : [];
+          if (!curArr.some((r) => r.id === id)) return local;
+          const next = { ...local, [col]: curArr.filter((r) => r.id !== id) };
+          try { localStorage.setItem(STORAGE_KEY, JSON.stringify(next)); } catch { /* ignore */ }
+          return next;
+        });
+      }
+    });
+    refreshQueueCount(uid);
+    if (res?.conflicts?.length) {
+      setConflicts(getConflicts());
+    }
+    return res;
+  };
+
+  const beginLiveCloudSync = async (uid, initialStateForMigration = null) => {
+    if (!uid) return;
+    // 1. Run idempotent one-time V2 migration if needed (resumes safely if interrupted, never touches legacy doc!)
+    if (typeof navigator === 'undefined' || navigator.onLine !== false) {
+      try {
+        await runIdempotentMigrationV2(uid, initialStateForMigration || stateRef.current, setSyncStatus);
+      } catch {
+        // Offline or network hiccup mid-migration -> will automatically retry on next reconnect with ZERO duplicates
+      }
+    }
+
+    // 2. Flush any persistent offline mutations queued before reload/reconnect
+    await triggerQueueFlush(uid);
+
+    // 3. Subscribe per-collection onSnapshot under shops/{uid}/{col}
+    subscribeShopV2(uid, {
+      onCollectionSnapshot: (col, remoteDocs) => {
+        if (syncPausedRef.current) return;
+        let foundConflicts = false;
+        setState((local) => {
           if (local.account?.uid !== uid && hasShopData(local)) {
             return local;
           }
-          if ((remote.updatedAt || 0) > (local.updatedAt || 0)) {
-            applyingRemoteRef.current = true;
-            const base = createInitialState();
-            const merged = {
-              ...base,
-              ...local,
-              ...remote,
-              settings: { ...base.settings, ...(remote.settings || {}) }
-            };
-            try {
-              localStorage.setItem(STORAGE_KEY, JSON.stringify(merged));
-            } catch { /* ignore */ }
-            return merged;
+          const { mergedList, changed, newConflicts } = mergeRemoteCollection(
+            col,
+            local[col],
+            remoteDocs,
+            uid,
+            myDeviceIdRef.current
+          );
+          if (newConflicts.length > 0) foundConflicts = true;
+          if (!changed) return local;
+          // Preserve default vaults/employees if remote collection is still completely empty
+          if ((col === 'vaults' || col === 'employees') && mergedList.length === 0) {
+            return local;
           }
-          return local;
+          const next = {
+            ...local,
+            [col]: mergedList,
+            updatedAt: Math.max(Number(local.updatedAt) || 0, ...mergedList.map((r) => Number(r.updatedAt) || 0))
+          };
+          try { localStorage.setItem(STORAGE_KEY, JSON.stringify(next)); } catch { /* ignore */ }
+          return next;
+        });
+        if (foundConflicts) {
+          setConflicts(getConflicts());
+        }
+      },
+      onMetaSnapshot: ({ settings, updatedAt }) => {
+        if (syncPausedRef.current || !settings) return;
+        setState((local) => {
+          if (local.account?.uid !== uid && hasShopData(local)) return local;
+          if (updatedAt <= (Number(local.updatedAt) || 0)) return local;
+          const base = createInitialState();
+          const next = {
+            ...local,
+            settings: { ...base.settings, ...local.settings, ...settings }
+          };
+          try { localStorage.setItem(STORAGE_KEY, JSON.stringify(next)); } catch { /* ignore */ }
+          return next;
         });
       },
-      (st) => setSyncStatus(st)
-    );
+      onConflictsSnapshot: (mergedConflicts) => {
+        setConflicts(mergedConflicts);
+      },
+      onStatus: (st) => setSyncStatus(st)
+    });
   };
 
-  // Listen to Firebase Auth state & subscribe to real-time Firestore sync safely (never overwrites unlinked local data)
+  // Listen to Firebase Auth state & subscribe to V2 per-record Firestore sync safely
   useEffect(() => {
     const unsubAuth = onCloudAuthChange((user) => {
       if (user?.uid) {
@@ -187,33 +265,69 @@ export default function App() {
         const alreadyLinkedSameUser = Boolean(cur.account?.cloud && cur.account?.uid === user.uid);
         if (alreadyLinkedSameUser && !syncPausedRef.current) {
           setCloudUid(user.uid);
-          beginLiveCloudSync(user.uid);
+          refreshQueueCount(user.uid);
+          beginLiveCloudSync(user.uid, cur);
         } else if (!hasShopData(cur) && !cur.account) {
-          // Completely empty device: wait for handleAuthSuccess to hydrate
           setCloudUid(user.uid);
         }
       } else {
         setCloudUid(null);
-        stopCloudSync();
+        stopShopSyncV2();
         setSyncStatus({ state: 'offline', label: 'محلي فقط' });
       }
     });
     return () => {
       unsubAuth();
-      stopCloudSync();
+      stopShopSyncV2();
     };
   }, []);
 
-  // Commit state change synchronously so validation errors throw cleanly to caller try/catch
+  // Auto-flush persistent offline queue on reconnect & periodic retry (survives reload without duplicates!)
+  useEffect(() => {
+    if (!cloudUid) return;
+    const handleOnline = async () => {
+      try {
+        await runIdempotentMigrationV2(cloudUid, stateRef.current, setSyncStatus);
+      } catch { /* retry next time */ }
+      await triggerQueueFlush(cloudUid);
+    };
+    const handleOffline = () => {
+      const cnt = getSyncQueue(cloudUid).length;
+      setSyncStatus({ state: 'offline', label: cnt > 0 ? `أوفلاين (${cnt} بالانتظار)` : 'أوفلاين' });
+    };
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
+    const interval = setInterval(() => {
+      if (navigator.onLine && getSyncQueue(cloudUid).length > 0) {
+        triggerQueueFlush(cloudUid);
+      }
+    }, 10000);
+    return () => {
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
+      clearInterval(interval);
+    };
+  }, [cloudUid]);
+
+  // Commit state change synchronously + enqueue ONLY touched single records (NEVER writes whole shop!)
   const commitState = (updater, overrideUid = null) => {
-    const nextRaw = typeof updater === 'function' ? updater(stateRef.current) : updater;
-    const saved = saveState(nextRaw);
+    const prev = stateRef.current;
+    const nextRaw = typeof updater === 'function' ? updater(prev) : updater;
+    const { stampedNext, mutations } = extractRecordMutations(prev, nextRaw);
+    const saved = saveState(stampedNext);
     setState(saved);
+
     const targetUid = overrideUid || cloudUid;
-    if (targetUid && !applyingRemoteRef.current && !syncPausedRef.current) {
-      pushStateToCloud(targetUid, saved, setSyncStatus);
+    if (targetUid && !syncPausedRef.current && mutations.length > 0) {
+      enqueueMutations(targetUid, mutations);
+      refreshQueueCount(targetUid);
+      if (typeof navigator === 'undefined' || navigator.onLine !== false) {
+        triggerQueueFlush(targetUid);
+      } else {
+        const cnt = getSyncQueue(targetUid).length;
+        setSyncStatus({ state: 'offline', label: `أوفلاين (${cnt} بالانتظار)` });
+      }
     }
-    applyingRemoteRef.current = false;
     return saved;
   };
 
@@ -268,8 +382,8 @@ export default function App() {
       setCloudUid(uid);
       setShowCloudAuthOverlay(false);
       setActiveEmployeeId(saved.employees[0]?.id || '');
-      await pushStateToCloud(uid, saved, setSyncStatus);
-      beginLiveCloudSync(uid);
+      await uploadLocalStateToV2(uid, saved, setSyncStatus);
+      await beginLiveCloudSync(uid, saved);
       notify(
         localHasData
           ? `تم ربط الحساب السحابي ورفع بيانات محلك (${saved.transactions.length} حركة) بنجاح!`
@@ -322,9 +436,9 @@ export default function App() {
     setShowCloudAuthOverlay(false);
     setActiveEmployeeId(saved.employees[0]?.id || '');
     if (!remoteHasData) {
-      await pushStateToCloud(uid, saved, setSyncStatus);
+      await uploadLocalStateToV2(uid, saved, setSyncStatus);
     }
-    beginLiveCloudSync(uid);
+    await beginLiveCloudSync(uid, saved);
     notify(`تم تسجيل الدخول ومزامنة بيانات ${saved.settings.shopName} بنجاح`, 'success');
   };
 
@@ -354,8 +468,8 @@ export default function App() {
       setSyncConflict(null);
       setShowCloudAuthOverlay(false);
       syncPausedRef.current = false;
-      await pushStateToCloud(uid, saved, setSyncStatus);
-      beginLiveCloudSync(uid);
+      await uploadLocalStateToV2(uid, saved, setSyncStatus);
+      await beginLiveCloudSync(uid, saved);
       notify(`تم رفع بيانات الجهاز (${saved.transactions.length} حركة) للسحابة بنجاح`, 'success');
       return;
     }
@@ -384,7 +498,7 @@ export default function App() {
       setShowCloudAuthOverlay(false);
       setActiveEmployeeId(saved.employees[0]?.id || '');
       syncPausedRef.current = false;
-      beginLiveCloudSync(uid);
+      await beginLiveCloudSync(uid, saved);
       notify('تم استبدال الجهاز ببيانات السحابة (واتحفظت نسخة احتياطية من المحلي تلقائياً)', 'success');
     }
   };
@@ -421,6 +535,7 @@ export default function App() {
 
   const handleConfirmLogout = async () => {
     // Logout ONLY clears the account session — NEVER wipes shop data from localStorage!
+    stopShopSyncV2();
     if (cloudUid) {
       await logoutCloudAccount();
     }
@@ -432,6 +547,22 @@ export default function App() {
     setLogoutForceConfirm(false);
     setActiveTab('home');
     notify('تم تسجيل الخروج من جلسة الحساب — بيانات المحل محفوظة على الجهاز', 'success');
+  };
+
+  const handleRestoreConflictVersion = (conflict) => {
+    const { col, recordId, loser } = conflict;
+    if (!col || !recordId || !loser) return;
+    commitState((prev) => {
+      const arr = Array.isArray(prev[col]) ? prev[col] : [];
+      const exists = arr.some((r) => r.id === recordId);
+      const restoredRecord = { ...loser, id: recordId, deleted: false, updatedAt: Date.now() };
+      return {
+        ...prev,
+        [col]: exists ? arr.map((r) => (r.id === recordId ? restoredRecord : r)) : [restoredRecord, ...arr]
+      };
+    });
+    setConflicts(dismissConflictEntry(conflict.id, cloudUid));
+    notify('تم استعادة النسخة القديمة ومزامنتها بنجاح', 'success');
   };
 
   const months = useMemo(() => {
@@ -569,7 +700,62 @@ export default function App() {
           }}
           onCancel={() => setShowCloudAuthOverlay(false)}
         />
-        {renderSyncConflictModal()}
+        {/* Owner Sync Conflicts Log Modal */}
+      {showConflictsModal && (
+        <div className="modal-backdrop" onClick={() => setShowConflictsModal(false)}>
+          <div className="modal-card" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-head">
+              <h3 style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                <AlertTriangle size={19} color="var(--primary)" />
+                سجل تعارضات المزامنة ({conflicts.length})
+              </h3>
+              <button className="icon-square-btn" onClick={() => setShowConflictsModal(false)}>
+                <X size={17} />
+              </button>
+            </div>
+            {conflicts.length === 0 ? (
+              <div className="empty-state">لا توجد تعارضات مسجلة حالياً</div>
+            ) : (
+              <div className="tx-list" style={{ maxHeight: '60vh', overflowY: 'auto' }}>
+                {conflicts.map((c) => (
+                  <div key={c.id} className="card" style={{ background: 'var(--surface-2)', padding: 12, marginBottom: 8 }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 6, fontSize: '0.82rem' }}>
+                      <strong className="text-gold">{c.col} • {c.winner?.title || c.winner?.name || c.recordId}</strong>
+                      <span className="text-muted">{formatDateTimeAr(c.detectedAt)}</span>
+                    </div>
+                    <div className="stat-row" style={{ padding: '4px 0', fontSize: '0.8rem' }}>
+                      <span className="text-green">النسخة المعتمدة (الأحدث):</span>
+                      <strong>
+                        {c.winner?.title || c.winner?.name || ''} {c.winner?.amount !== undefined ? `(${c.winner.amount})` : c.winner?.balance !== undefined ? `(${c.winner.balance})` : ''}
+                      </strong>
+                    </div>
+                    <div className="stat-row" style={{ padding: '4px 0', fontSize: '0.8rem' }}>
+                      <span className="text-red">النسخة القديمة المحفوظة:</span>
+                      <strong>
+                        {c.loser?.title || c.loser?.name || ''} {c.loser?.amount !== undefined ? `(${c.loser.amount})` : c.loser?.balance !== undefined ? `(${c.loser.balance})` : ''}
+                      </strong>
+                    </div>
+                    <div style={{ display: 'flex', gap: 8, marginTop: 8 }}>
+                      <button className="mini-btn" style={{ flex: 1, justifyContent: 'center' }} onClick={() => handleRestoreConflictVersion(c)}>
+                        استعادة النسخة القديمة
+                      </button>
+                      <button
+                        className="mini-btn"
+                        style={{ flex: 1, justifyContent: 'center' }}
+                        onClick={() => setConflicts(dismissConflictEntry(c.id, cloudUid))}
+                      >
+                        تأكيد وإخفاء
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {renderSyncConflictModal()}
       </>
     );
   }
@@ -719,6 +905,16 @@ export default function App() {
               <span className="pill-badge">
                 <Cloud size={12} /> {syncStatus.label}
               </span>
+              {conflicts.length > 0 && (
+                <button
+                  type="button"
+                  className="pill-badge red"
+                  style={{ cursor: 'pointer' }}
+                  onClick={() => setShowConflictsModal(true)}
+                >
+                  <AlertTriangle size={12} /> تعارضات ({conflicts.length})
+                </button>
+              )}
             </div>
           </div>
 
@@ -984,7 +1180,7 @@ export default function App() {
                   مفيش حركات مسجلة هنا بعد — اضغط «+ عملية» أو «نقطة بيع» أو «+ صيانة» لتسجيل أول حركة في المحل
                 </div>
               ) : (
-                filteredTransactions.map((tx) => {
+                filteredTransactions.slice(0, visibleTxLimit).map((tx) => {
                   const meta = getTypeMeta(tx.type);
                   const isLocked = Boolean(tx.batchId);
                   const vaultName = state.vaults.find((v) => v.id === tx.vaultId)?.name;
@@ -1028,6 +1224,15 @@ export default function App() {
                     </div>
                   );
                 })
+              )}
+              {filteredTransactions.length > visibleTxLimit && (
+                <button
+                  className="btn btn-secondary btn-block"
+                  style={{ marginTop: 8 }}
+                  onClick={() => setVisibleTxLimit((n) => n + 100)}
+                >
+                  عرض المزيد ({filteredTransactions.length - visibleTxLimit} حركة متبقية)
+                </button>
               )}
             </div>
           </>
@@ -1129,14 +1334,18 @@ export default function App() {
             licenseStatus={licenseStatus}
             syncStatus={syncStatus}
             cloudUid={cloudUid}
+            pendingSyncCount={pendingSyncCount}
+            conflictsCount={conflicts.length}
             onNavigate={setActiveTab}
             onUpdateSettings={(partial) => commitState((p) => ({ ...p, settings: { ...p.settings, ...partial } }))}
-            onManualSyncNow={() => {
+            onManualSyncNow={async () => {
               if (cloudUid) {
-                pushStateToCloud(cloudUid, state, setSyncStatus);
-                notify('تم رفع ومزامنة البيانات أونلاين الآن', 'success');
+                await runIdempotentMigrationV2(cloudUid, stateRef.current, setSyncStatus).catch(() => {});
+                await triggerQueueFlush(cloudUid);
+                notify('تم فحص ومزامنة التعديلات أونلاين الآن', 'success');
               }
             }}
+            onOpenConflicts={() => setShowConflictsModal(true)}
             onOpenCloudLink={() => setShowCloudAuthOverlay(true)}
             onRequestLogout={() => {
               setLogoutBackedUp(false);
@@ -1323,6 +1532,61 @@ export default function App() {
           </div>
         );
       })()}
+
+      {/* Owner Sync Conflicts Log Modal */}
+      {showConflictsModal && (
+        <div className="modal-backdrop" onClick={() => setShowConflictsModal(false)}>
+          <div className="modal-card" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-head">
+              <h3 style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                <AlertTriangle size={19} color="var(--primary)" />
+                سجل تعارضات المزامنة ({conflicts.length})
+              </h3>
+              <button className="icon-square-btn" onClick={() => setShowConflictsModal(false)}>
+                <X size={17} />
+              </button>
+            </div>
+            {conflicts.length === 0 ? (
+              <div className="empty-state">لا توجد تعارضات مسجلة حالياً</div>
+            ) : (
+              <div className="tx-list" style={{ maxHeight: '60vh', overflowY: 'auto' }}>
+                {conflicts.map((c) => (
+                  <div key={c.id} className="card" style={{ background: 'var(--surface-2)', padding: 12, marginBottom: 8 }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 6, fontSize: '0.82rem' }}>
+                      <strong className="text-gold">{c.col} • {c.winner?.title || c.winner?.name || c.recordId}</strong>
+                      <span className="text-muted">{formatDateTimeAr(c.detectedAt)}</span>
+                    </div>
+                    <div className="stat-row" style={{ padding: '4px 0', fontSize: '0.8rem' }}>
+                      <span className="text-green">النسخة المعتمدة (الأحدث):</span>
+                      <strong>
+                        {c.winner?.title || c.winner?.name || ''} {c.winner?.amount !== undefined ? `(${c.winner.amount})` : c.winner?.balance !== undefined ? `(${c.winner.balance})` : ''}
+                      </strong>
+                    </div>
+                    <div className="stat-row" style={{ padding: '4px 0', fontSize: '0.8rem' }}>
+                      <span className="text-red">النسخة القديمة المحفوظة:</span>
+                      <strong>
+                        {c.loser?.title || c.loser?.name || ''} {c.loser?.amount !== undefined ? `(${c.loser.amount})` : c.loser?.balance !== undefined ? `(${c.loser.balance})` : ''}
+                      </strong>
+                    </div>
+                    <div style={{ display: 'flex', gap: 8, marginTop: 8 }}>
+                      <button className="mini-btn" style={{ flex: 1, justifyContent: 'center' }} onClick={() => handleRestoreConflictVersion(c)}>
+                        استعادة النسخة القديمة
+                      </button>
+                      <button
+                        className="mini-btn"
+                        style={{ flex: 1, justifyContent: 'center' }}
+                        onClick={() => setConflicts(dismissConflictEntry(c.id, cloudUid))}
+                      >
+                        تأكيد وإخفاء
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
 
       {renderSyncConflictModal()}
     </div>

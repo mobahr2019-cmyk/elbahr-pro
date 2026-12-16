@@ -2,9 +2,19 @@ rules_version = '2';
 
 service cloud.firestore {
   match /databases/{database}/documents {
-    // Authenticated per-account real-time sync for Hesabati Pro (Mobile + Desktop + Web)
+    // Settings / legacy backup document (per-user authenticated access only)
     match /hesabati_users/{userId} {
       allow read, write: if request.auth != null && request.auth.uid == userId;
+    }
+
+    // V2 Per-Record Shop Sync: metadata doc + subcollections
+    // (transactions, products, parties, vaults, batches, damages, employees, conflicts)
+    match /shops/{userId} {
+      allow read, write: if request.auth != null && request.auth.uid == userId;
+
+      match /{subcollection}/{docId} {
+        allow read, write: if request.auth != null && request.auth.uid == userId;
+      }
     }
 
     // Preserve existing locked Modeer collections untouched

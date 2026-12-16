@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { UserPlus, LogIn, Cloud, WifiOff, ArrowRight } from 'lucide-react';
 import { loginCloudAccount, registerCloudAccount } from '../utils/firebaseSync';
+import { fetchRemoteShopForLogin } from '../utils/syncEngineV2';
 import { hasShopData } from '../data/accountingEngine';
 
 export default function CreateAccountScreen({
@@ -45,12 +46,15 @@ export default function CreateAccountScreen({
         });
       } else {
         const cloud = await loginCloudAccount({ username, password });
+        const remoteFetch = await fetchRemoteShopForLogin(cloud.uid);
         await onAuthSuccess({
           mode: 'login',
           uid: cloud.uid,
           email: cloud.email,
           username: cloud.username,
-          remoteState: cloud.remoteState
+          remoteState: remoteFetch.remoteState,
+          remoteSource: remoteFetch.source,
+          migratedV2: remoteFetch.migratedV2
         });
       }
     } catch (err) {

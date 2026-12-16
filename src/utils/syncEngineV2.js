@@ -1,0 +1,921 @@
+// V2 Per-Record Firestore Sync Engine for El-Bahr Pro
+// - Settings/Profile/License metadata ONLY in hesabati_users/{uid} (legacy monolithic docs preserved untouched as backup)
+// - Shop records stored 1-document-per-record in shops/{uid}/{collection}/{id}
+// - Collections: transactions, products, parties, vaults, batches, damages, employees
+// - Soft delete (deleted: true + serverTimestamp), LWW merge by updatedAt with Conflict Log, Persistent Offline Queue, Idempotent Migration
+
+import {
+  collection,
+  doc,
+  getDoc,
+  getDocs,
+  limit,
+  onSnapshot,
+  query,
+  serverTimestamp,
+  setDoc,
+  writeBatch
+} from 'firebase/firestore';
+import { getFirebaseInstances } from './firebaseSync';
+import { createInitialState, hasShopData } from '../data/accountingEngine';
+import { getOrCreateDeviceCode, getStoredLicenseStatus } from './licensing';
+
+export const SYNC_COLLECTIONS = [
+  'transactions',
+  'products',
+  'parties',
+  'vaults',
+  'batches',
+  'damages',
+  'employees'
+];
+
+const QUEUE_KEY = 'hesabati_sync_queue_v2';
+const TOMBSTONES_KEY = 'hesabati_sync_tombstones_v2';
+const CONFLICTS_KEY = 'hesabati_sync_conflicts_v2';
+const SEQ_KEY = 'hesabati_sync_seq_v2';
+const BATCH_CHUNK_SIZE = 400; // Safe below Firestore's 500-op writeBatch limit
+
+let activeUnsubs = [];
+let activeSubscribedUid = null;
+let flushingPromise = null;
+
+// --- Safe LocalStorage Helpers (never alter hesabati_pro_data_v1 schema) ---
+function readJson(key, fallback) {
+  try {
+    const raw = localStorage.getItem(key);
+    return raw ? JSON.parse(raw) : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function writeJson(key, val) {
+  try {
+    localStorage.setItem(key, JSON.stringify(val));
+  } catch { /* ignore quota */ }
+}
+
+function nextSeq() {
+  const cur = Number(localStorage.getItem(SEQ_KEY) || 0) + 1;
+  try { localStorage.setItem(SEQ_KEY, String(cur)); } catch { /* ignore */ }
+  return cur;
+}
+
+export function toEpochMs(val) {
+  if (!val) return 0;
+  if (typeof val === 'number') return Number.isFinite(val) ? val : 0;
+  if (typeof val === 'object') {
+    if (typeof val.toMillis === 'function') return val.toMillis();
+    if (typeof val.seconds === 'number') return val.seconds * 1000 + Math.floor((val.nanoseconds || 0) / 1e6);
+  }
+  const parsed = Date.parse(String(val));
+  return Number.isNaN(parsed) ? 0 : parsed;
+}
+
+function stripTransientFields(rec) {
+  if (!rec || typeof rec !== 'object') return {};
+  const out = {};
+  for (const [k, v] of Object.entries(rec)) {
+    if (v === undefined) continue;
+    if (k === 'updatedAt' || k === 'clientUpdatedAt' || k === 'baseUpdatedAt' || k === 'lastEditorDeviceId') continue;
+    out[k] = v;
+  }
+  return out;
+}
+
+export function recordsDiffer(a, b) {
+  return JSON.stringify(stripTransientFields(a)) !== JSON.stringify(stripTransientFields(b));
+}
+
+function cleanForFirestore(obj) {
+  return JSON.parse(JSON.stringify(obj));
+}
+
+// --- Tombstones (Delete-Wins Guard) ---
+export function getTombstones() {
+  return readJson(TOMBSTONES_KEY, {});
+}
+
+export function isTombstoned(col, id) {
+  const all = getTombstones();
+  return Boolean(all[col]?.[id]?.deleted);
+}
+
+export function markTombstone(col, id, updatedAt = Date.now()) {
+  const all = getTombstones();
+  if (!all[col]) all[col] = {};
+  const prev = all[col][id];
+  all[col][id] = {
+    id,
+    deleted: true,
+    updatedAt: Math.max(Number(prev?.updatedAt) || 0, Number(updatedAt) || Date.now())
+  };
+  writeJson(TOMBSTONES_KEY, all);
+  return all;
+}
+
+// --- Conflicts Log (Archived older versions for Owner review — local + cloud mirrored) ---
+export function getConflicts() {
+  return readJson(CONFLICTS_KEY, []);
+}
+
+export function addConflictEntry(entry, uid = null) {
+  const list = getConflicts();
+  const winSig = JSON.stringify(stripTransientFields(entry.winner));
+  const loseSig = JSON.stringify(stripTransientFields(entry.loser));
+  const dup = list.some(
+    (c) =>
+      c.col === entry.col &&
+      c.recordId === entry.recordId &&
+      JSON.stringify(stripTransientFields(c.winner)) === winSig &&
+      JSON.stringify(stripTransientFields(c.loser)) === loseSig
+  );
+  if (dup) return list;
+  const next = [entry, ...list].slice(0, 50);
+  writeJson(CONFLICTS_KEY, next);
+  if (uid) {
+    try {
+      const { db } = getFirebaseInstances();
+      setDoc(
+        doc(db, 'shops', uid, 'conflicts', entry.id),
+        { ...cleanForFirestore(entry), resolved: false, updatedAt: serverTimestamp() },
+        { merge: true }
+      ).catch(() => {});
+    } catch { /* ignore */ }
+  }
+  return next;
+}
+
+export function dismissConflictEntry(conflictId, uid = null) {
+  const next = getConflicts().filter((c) => c.id !== conflictId);
+  writeJson(CONFLICTS_KEY, next);
+  if (uid) {
+    try {
+      const { db } = getFirebaseInstances();
+      setDoc(
+        doc(db, 'shops', uid, 'conflicts', conflictId),
+        { resolved: true, updatedAt: serverTimestamp() },
+        { merge: true }
+      ).catch(() => {});
+    } catch { /* ignore */ }
+  }
+  return next;
+}
+
+export function mergeRemoteConflicts(remoteConflicts) {
+  const local = getConflicts();
+  const map = new Map(local.map((c) => [c.id, c]));
+  for (const rc of remoteConflicts) {
+    if (rc.resolved) {
+      map.delete(rc.id);
+    } else if (!map.has(rc.id)) {
+      map.set(rc.id, rc);
+    }
+  }
+  const merged = Array.from(map.values())
+    .sort((a, b) => String(b.detectedAt || '').localeCompare(String(a.detectedAt || '')))
+    .slice(0, 50);
+  writeJson(CONFLICTS_KEY, merged);
+  return merged;
+}
+
+export function clearAllConflicts() {
+  writeJson(CONFLICTS_KEY, []);
+  return [];
+}
+
+// --- Persistent Offline Queue ---
+export function getSyncQueue(uid = null) {
+  const q = readJson(QUEUE_KEY, []);
+  if (!uid) return q;
+  return q.filter((item) => item.uid === uid);
+}
+
+export function enqueueMutations(uid, mutations) {
+  if (!uid || !Array.isArray(mutations) || mutations.length === 0) return getSyncQueue(uid);
+  const queue = readJson(QUEUE_KEY, []);
+  const byKey = new Map(queue.map((item) => [item.queueKey, item]));
+
+  for (const m of mutations) {
+    const queueKey = m.op === 'meta' ? `${uid}:meta:settings` : `${uid}:${m.col}:${m.id}`;
+    const existing = byKey.get(queueKey);
+    const seq = existing ? existing.seq : nextSeq();
+    byKey.set(queueKey, {
+      queueKey,
+      seq,
+      uid,
+      op: m.op, // 'upsert' | 'delete' | 'meta'
+      col: m.col || null,
+      id: m.id || null,
+      payload: cleanForFirestore(m.payload),
+      clientUpdatedAt: m.clientUpdatedAt || Date.now(),
+      enqueuedAt: existing?.enqueuedAt || Date.now()
+    });
+  }
+
+  const nextQueue = Array.from(byKey.values()).sort((a, b) => a.seq - b.seq);
+  writeJson(QUEUE_KEY, nextQueue);
+  return nextQueue.filter((item) => item.uid === uid);
+}
+
+export function removeQueuedItem(queueKey) {
+  const queue = readJson(QUEUE_KEY, []);
+  const next = queue.filter((item) => item.queueKey !== queueKey);
+  writeJson(QUEUE_KEY, next);
+  return next;
+}
+
+export function hasPendingQueueForRecord(uid, col, id) {
+  const key = `${uid}:${col}:${id}`;
+  return readJson(QUEUE_KEY, []).some((item) => item.queueKey === key);
+}
+
+// --- Per-Record Diff Extractor (Guarantees ONLY touched records are ever written!) ---
+export function extractRecordMutations(prevState, nextState) {
+  const deviceId = getOrCreateDeviceCode();
+  const now = Date.now();
+  const mutations = [];
+  const stampedNext = { ...nextState };
+
+  for (const col of SYNC_COLLECTIONS) {
+    const prevArr = Array.isArray(prevState?.[col]) ? prevState[col] : [];
+    const nextArr = Array.isArray(nextState?.[col]) ? nextState[col] : [];
+    const prevMap = new Map(prevArr.map((r) => [r.id, r]));
+    const nextMap = new Map(nextArr.map((r) => [r.id, r]));
+
+    const updatedArr = nextArr.map((rec) => {
+      const oldRec = prevMap.get(rec.id);
+      if (!oldRec) {
+        // Brand-new record
+        const stamped = {
+          ...rec,
+          createdAt: rec.createdAt || new Date(now).toISOString(),
+          updatedAt: rec.updatedAt || now,
+          baseUpdatedAt: 0,
+          deleted: false,
+          lastEditorDeviceId: deviceId
+        };
+        mutations.push({
+          op: 'upsert',
+          col,
+          id: stamped.id,
+          payload: stamped,
+          clientUpdatedAt: stamped.updatedAt
+        });
+        return stamped;
+      }
+      if (recordsDiffer(oldRec, rec)) {
+        // Modified record
+        const stamped = {
+          ...rec,
+          createdAt: rec.createdAt || oldRec.createdAt || new Date(now).toISOString(),
+          baseUpdatedAt: Number(oldRec.updatedAt) || 0,
+          updatedAt: now,
+          deleted: false,
+          lastEditorDeviceId: deviceId
+        };
+        mutations.push({
+          op: 'upsert',
+          col,
+          id: stamped.id,
+          payload: stamped,
+          clientUpdatedAt: stamped.updatedAt
+        });
+        return stamped;
+      }
+      return rec;
+    });
+
+    // Soft-deleted records (present in prev, absent in next) -> deleted: true, NEVER hard-deleted in Firestore!
+    for (const oldRec of prevArr) {
+      if (!nextMap.has(oldRec.id)) {
+        const deletedRec = {
+          ...oldRec,
+          createdAt: oldRec.createdAt || new Date(now).toISOString(),
+          baseUpdatedAt: Number(oldRec.updatedAt) || 0,
+          updatedAt: now,
+          deleted: true,
+          lastEditorDeviceId: deviceId
+        };
+        markTombstone(col, oldRec.id, now);
+        mutations.push({
+          op: 'delete',
+          col,
+          id: oldRec.id,
+          payload: deletedRec,
+          clientUpdatedAt: now
+        });
+      }
+    }
+
+    stampedNext[col] = updatedArr;
+  }
+
+  // Settings / Shop metadata changes ONLY (tiny doc — NEVER includes shop arrays!)
+  if (JSON.stringify(prevState?.settings || {}) !== JSON.stringify(nextState?.settings || {})) {
+    mutations.push({
+      op: 'meta',
+      payload: {
+        settings: nextState.settings,
+        shopName: nextState.settings?.shopName || 'محلي'
+      },
+      clientUpdatedAt: now
+    });
+  }
+
+  return { stampedNext, mutations };
+}
+
+// --- Write Metadata Safely (Preserves Legacy hesabati_users/{uid} Monolithic Backup Untouched!) ---
+async function writeMetaSafe(db, uid, metaPayload, clientUpdatedAt, isLegacyPreserved) {
+  const licStatus = getStoredLicenseStatus();
+  const licenseInfo = licStatus?.license
+    ? {
+        deviceCode: licStatus.deviceCode,
+        durationId: licStatus.license.durationId,
+        expiresAt: licStatus.license.expiresAt
+      }
+    : null;
+
+  const shopMetaRef = doc(db, 'shops', uid);
+  await setDoc(
+    shopMetaRef,
+    {
+      migratedV2: true,
+      shopName: metaPayload.shopName || metaPayload.settings?.shopName || 'محلي',
+      settings: cleanForFirestore(metaPayload.settings || {}),
+      license: licenseInfo,
+      updatedAt: serverTimestamp(),
+      clientUpdatedAt: clientUpdatedAt || Date.now()
+    },
+    { merge: true }
+  );
+
+  // Only update hesabati_users/{uid} with settings/name/license when it is NOT a legacy monolithic backup!
+  if (!isLegacyPreserved) {
+    const userDocRef = doc(db, 'hesabati_users', uid);
+    await setDoc(
+      userDocRef,
+      {
+        migratedV2: true,
+        shopName: metaPayload.shopName || metaPayload.settings?.shopName || 'محلي',
+        settings: cleanForFirestore(metaPayload.settings || {}),
+        license: licenseInfo,
+        updatedAt: serverTimestamp(),
+        clientUpdatedAt: clientUpdatedAt || Date.now()
+      },
+      { merge: true }
+    );
+  }
+}
+
+// Check if hesabati_users/{uid} holds legacy V1 monolithic arrays (must NEVER be touched/overwritten!)
+async function detectLegacyBackupDoc(db, uid) {
+  try {
+    const snap = await getDoc(doc(db, 'hesabati_users', uid));
+    if (!snap.exists()) return { exists: false, isLegacyMonolithic: false, data: null };
+    const data = snap.data();
+    const isLegacyMonolithic =
+      Array.isArray(data.transactions) ||
+      Array.isArray(data.products) ||
+      Array.isArray(data.parties) ||
+      Array.isArray(data.vaults);
+    return { exists: true, isLegacyMonolithic, data };
+  } catch {
+    return { exists: false, isLegacyMonolithic: false, data: null };
+  }
+}
+
+// --- Flush Persistent Offline Queue Strictly In Order (Single-Flight, Idempotent, Delete-Wins & Conflict-Aware) ---
+export async function flushSyncQueue(uid, onStatus, options = {}) {
+  if (!uid) return { flushed: 0, remaining: 0, conflicts: [] };
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    const pendingCount = getSyncQueue(uid).length;
+    onStatus?.({
+      state: 'offline',
+      label: pendingCount > 0 ? `أوفلاين (${pendingCount} بالانتظار)` : 'أوفلاين'
+    });
+    return { flushed: 0, remaining: pendingCount, conflicts: [] };
+  }
+
+  if (flushingPromise) return flushingPromise;
+
+  flushingPromise = (async () => {
+    const { db } = getFirebaseInstances();
+    const items = getSyncQueue(uid);
+    if (items.length === 0) return { flushed: 0, remaining: 0, conflicts: [] };
+
+    let legacyFlag = options.isLegacyPreserved ?? null;
+    if (legacyFlag === null) {
+      const legacyCheck = await detectLegacyBackupDoc(db, uid);
+      legacyFlag = legacyCheck.isLegacyMonolithic;
+    }
+
+    let flushed = 0;
+    const detectedConflicts = [];
+    onStatus?.({ state: 'connecting', label: `جاري رفع ${items.length} تعديل...` });
+
+    for (const item of items) {
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) break;
+      try {
+        if (item.op === 'meta') {
+          await writeMetaSafe(db, uid, item.payload, item.clientUpdatedAt, legacyFlag);
+        } else {
+          // Local delete-wins safeguard
+          if (item.op === 'upsert' && isTombstoned(item.col, item.id)) {
+            removeQueuedItem(item.queueKey);
+            continue;
+          }
+
+          const ref = doc(db, 'shops', uid, item.col, item.id);
+
+          // Pre-write check for edits (baseUpdatedAt > 0): enforce remote Delete-Wins & LWW Conflict Archiving!
+          // Brand-new client-generated IDs (baseUpdatedAt === 0) skip the extra getDoc RTT for 2x faster offline flush.
+          if (item.op === 'upsert' && Number(item.payload?.baseUpdatedAt || 0) > 0) {
+            const existingSnap = await getDoc(ref);
+            if (existingSnap.exists()) {
+              const remote = existingSnap.data({ serverTimestamps: 'estimate' });
+              const remoteTs = Number(remote.clientUpdatedAt) || toEpochMs(remote.updatedAt) || 0;
+              const localTs = Number(item.clientUpdatedAt) || 0;
+
+              // Remote deleted -> Delete-Wins! Do NOT resurrect from older offline device!
+              if (remote.deleted === true) {
+                markTombstone(item.col, item.id, remoteTs);
+                removeQueuedItem(item.queueKey);
+                options.onRemoteDeleteWins?.(item.col, item.id);
+                continue;
+              }
+
+              // Check concurrent multi-device conflict on same record ID
+              const differentDevice = Boolean(
+                remote.lastEditorDeviceId &&
+                item.payload?.lastEditorDeviceId &&
+                remote.lastEditorDeviceId !== item.payload.lastEditorDeviceId
+              );
+              const neitherBasedOnOther =
+                Number(item.payload?.baseUpdatedAt || 0) !== remoteTs &&
+                Number(remote.baseUpdatedAt || 0) !== localTs;
+
+              if (differentDevice && neitherBasedOnOther && recordsDiffer(remote, item.payload)) {
+                if (remoteTs > localTs) {
+                  // Remote edit is NEWER -> Remote wins, archive older local edit in Conflict Log, skip overwrite!
+                  const conflict = {
+                    id: `conf_${item.col}_${item.id}_${remoteTs}_${localTs}`,
+                    col: item.col,
+                    recordId: item.id,
+                    detectedAt: new Date().toISOString(),
+                    winnerSide: 'remote',
+                    winnerUpdatedAt: remoteTs,
+                    loserUpdatedAt: localTs,
+                    winner: { ...remote, id: item.id, updatedAt: remoteTs, deleted: false },
+                    loser: { ...item.payload, id: item.id, updatedAt: localTs, deleted: false }
+                  };
+                  addConflictEntry(conflict, uid);
+                  detectedConflicts.push(conflict);
+                  options.onConflict?.(conflict);
+                  removeQueuedItem(item.queueKey);
+                  continue;
+                } else {
+                  // Local edit is NEWER -> Local wins, archive older remote edit in Conflict Log before writing!
+                  const conflict = {
+                    id: `conf_${item.col}_${item.id}_${localTs}_${remoteTs}`,
+                    col: item.col,
+                    recordId: item.id,
+                    detectedAt: new Date().toISOString(),
+                    winnerSide: 'local',
+                    winnerUpdatedAt: localTs,
+                    loserUpdatedAt: remoteTs,
+                    winner: { ...item.payload, id: item.id, updatedAt: localTs, deleted: false },
+                    loser: { ...remote, id: item.id, updatedAt: remoteTs, deleted: false }
+                  };
+                  addConflictEntry(conflict, uid);
+                  detectedConflicts.push(conflict);
+                  options.onConflict?.(conflict);
+                }
+              }
+            }
+          }
+
+          const docBody = {
+            ...cleanForFirestore(item.payload),
+            id: item.id,
+            deleted: item.op === 'delete' ? true : Boolean(item.payload?.deleted),
+            updatedAt: serverTimestamp(),
+            clientUpdatedAt: item.clientUpdatedAt || Date.now()
+          };
+          await setDoc(ref, docBody, { merge: true });
+        }
+        removeQueuedItem(item.queueKey);
+        flushed += 1;
+      } catch (err) {
+        const remaining = getSyncQueue(uid).length;
+        onStatus?.({ state: 'error', label: `محفوظ محلياً (${remaining} بالانتظار)` });
+        return { flushed, remaining, conflicts: detectedConflicts, error: err };
+      }
+    }
+
+    const remaining = getSyncQueue(uid).length;
+    if (remaining === 0) {
+      const t = new Date();
+      const hhmm = `${String(t.getHours()).padStart(2, '0')}:${String(t.getMinutes()).padStart(2, '0')}`;
+      onStatus?.({ state: 'synced', label: `متزامن أونلاين ${hhmm}` });
+    } else {
+      onStatus?.({ state: 'offline', label: `محفوظ محلياً (${remaining} بالانتظار)` });
+    }
+    return { flushed, remaining, conflicts: detectedConflicts };
+  })();
+
+  try {
+    return await flushingPromise;
+  } finally {
+    flushingPromise = null;
+  }
+}
+
+// --- Fetch Remote Shop Snapshot (V2 Subcollections first, fallback read-only to Legacy V1 doc) ---
+export async function fetchRemoteShopForLogin(uid) {
+  const { db } = getFirebaseInstances();
+  const shopDocSnap = await getDoc(doc(db, 'shops', uid));
+  const shopMeta = shopDocSnap.exists() ? shopDocSnap.data() : null;
+
+  // Check if V2 subcollections have any data
+  let hasV2Subdocs = false;
+  if (shopMeta?.migratedV2) {
+    hasV2Subdocs = true;
+  } else {
+    for (const col of ['transactions', 'products', 'vaults']) {
+      const probe = await getDocs(query(collection(db, 'shops', uid, col), limit(1)));
+      if (!probe.empty) {
+        hasV2Subdocs = true;
+        break;
+      }
+    }
+  }
+
+  if (hasV2Subdocs) {
+    const base = createInitialState();
+    const assembled = {
+      ...base,
+      settings: { ...base.settings, ...(shopMeta?.settings || {}) },
+      updatedAt: toEpochMs(shopMeta?.updatedAt) || Number(shopMeta?.clientUpdatedAt) || 0
+    };
+
+    let maxTs = assembled.updatedAt;
+    for (const col of SYNC_COLLECTIONS) {
+      const snap = await getDocs(collection(db, 'shops', uid, col));
+      const activeList = [];
+      snap.forEach((docSnap) => {
+        const d = docSnap.data({ serverTimestamps: 'estimate' });
+        const ts = toEpochMs(d.updatedAt) || Number(d.clientUpdatedAt) || 0;
+        if (ts > maxTs) maxTs = ts;
+        if (d.deleted) {
+          markTombstone(col, docSnap.id, ts);
+        } else {
+          activeList.push({ ...d, id: docSnap.id, updatedAt: ts, deleted: false });
+        }
+      });
+      if (col === 'transactions' || col === 'damages' || col === 'batches') {
+        activeList.sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
+      }
+      if (activeList.length > 0 || (col !== 'vaults' && col !== 'employees')) {
+        assembled[col] = activeList;
+      }
+    }
+    assembled.updatedAt = maxTs;
+    return { source: 'v2', remoteState: assembled, migratedV2: Boolean(shopMeta?.migratedV2) };
+  }
+
+  // Fallback: inspect legacy hesabati_users/{uid} READ-ONLY (never touch it!)
+  const legacy = await detectLegacyBackupDoc(db, uid);
+  if (legacy.exists && legacy.isLegacyMonolithic) {
+    return { source: 'legacy', remoteState: legacy.data, migratedV2: false };
+  }
+  return { source: 'empty', remoteState: null, migratedV2: false };
+}
+
+// --- Idempotent One-Time V2 Migration (Safe Against Mid-Flight Disconnects, Zero Legacy Mutation) ---
+export async function runIdempotentMigrationV2(uid, sourceState, onStatus) {
+  const { db } = getFirebaseInstances();
+  const shopDocRef = doc(db, 'shops', uid);
+  const shopDocSnap = await getDoc(shopDocRef);
+  if (shopDocSnap.exists() && shopDocSnap.data()?.migratedV2 === true) {
+    return { migrated: false, reason: 'already_migrated' };
+  }
+
+  const legacyInfo = await detectLegacyBackupDoc(db, uid);
+
+  // Determine data to migrate: prefer non-empty sourceState, else legacy backup doc (read-only!)
+  let dataToMigrate = hasShopData(sourceState) ? sourceState : null;
+  if (!dataToMigrate && legacyInfo.isLegacyMonolithic) {
+    dataToMigrate = legacyInfo.data;
+  }
+
+  // Check if subcollections already have docs (e.g., partial migration resumed or another device migrated)
+  const ops = [];
+  const deviceId = getOrCreateDeviceCode();
+  const now = Date.now();
+
+  if (dataToMigrate) {
+    for (const col of SYNC_COLLECTIONS) {
+      const list = Array.isArray(dataToMigrate[col]) ? dataToMigrate[col] : [];
+      for (const item of list) {
+        if (!item?.id) continue;
+        const ts = toEpochMs(item.updatedAt) || Number(item.clientUpdatedAt) || now;
+        ops.push({
+          ref: doc(db, 'shops', uid, col, item.id),
+          data: {
+            ...cleanForFirestore(item),
+            id: item.id,
+            createdAt: item.createdAt || new Date(ts).toISOString(),
+            deleted: Boolean(item.deleted),
+            updatedAt: serverTimestamp(),
+            clientUpdatedAt: ts,
+            lastEditorDeviceId: item.lastEditorDeviceId || deviceId
+          }
+        });
+      }
+    }
+  }
+
+  onStatus?.({ state: 'connecting', label: `جاري الترحيل السحابي (${ops.length} سجل)...` });
+
+  // Chunked idempotent writeBatch (400 docs per batch) — re-running on reconnect writes same doc IDs with ZERO duplicates!
+  for (let i = 0; i < ops.length; i += BATCH_CHUNK_SIZE) {
+    const chunk = ops.slice(i, i + BATCH_CHUNK_SIZE);
+    const batch = writeBatch(db);
+    for (const op of chunk) {
+      batch.set(op.ref, op.data, { merge: true });
+    }
+    await batch.commit();
+  }
+
+  // Only mark migratedV2 AFTER every single chunk succeeded!
+  // NEVER modify or delete legacy monolithic hesabati_users/{uid} — leave it untouched as backup!
+  const baseSettings = dataToMigrate?.settings || sourceState?.settings || createInitialState().settings;
+  await writeMetaSafe(
+    db,
+    uid,
+    { settings: baseSettings, shopName: baseSettings.shopName || 'محلي' },
+    now,
+    legacyInfo.isLegacyMonolithic
+  );
+
+  const t = new Date();
+  const hhmm = `${String(t.getHours()).padStart(2, '0')}:${String(t.getMinutes()).padStart(2, '0')}`;
+  onStatus?.({ state: 'synced', label: `متزامن أونلاين ${hhmm}` });
+  return { migrated: true, count: ops.length, legacyPreserved: legacyInfo.isLegacyMonolithic };
+}
+
+// --- Upload Full Local State Record-by-Record (used when user chooses "رفع بيانات الجهاز للسحابة" or new cloud registration) ---
+export async function uploadLocalStateToV2(uid, localState, onStatus) {
+  const { db } = getFirebaseInstances();
+  const legacyInfo = await detectLegacyBackupDoc(db, uid);
+  const deviceId = getOrCreateDeviceCode();
+  const now = Date.now();
+  const ops = [];
+
+  for (const col of SYNC_COLLECTIONS) {
+    const list = Array.isArray(localState?.[col]) ? localState[col] : [];
+    for (const item of list) {
+      if (!item?.id) continue;
+      const ts = toEpochMs(item.updatedAt) || now;
+      ops.push({
+        ref: doc(db, 'shops', uid, col, item.id),
+        data: {
+          ...cleanForFirestore(item),
+          id: item.id,
+          createdAt: item.createdAt || new Date(ts).toISOString(),
+          deleted: false,
+          updatedAt: serverTimestamp(),
+          clientUpdatedAt: ts,
+          lastEditorDeviceId: item.lastEditorDeviceId || deviceId
+        }
+      });
+    }
+  }
+
+  onStatus?.({ state: 'connecting', label: `جاري رفع ${ops.length} سجل للسحابة...` });
+  for (let i = 0; i < ops.length; i += BATCH_CHUNK_SIZE) {
+    const chunk = ops.slice(i, i + BATCH_CHUNK_SIZE);
+    const batch = writeBatch(db);
+    for (const op of chunk) {
+      batch.set(op.ref, op.data, { merge: true });
+    }
+    await batch.commit();
+  }
+
+  await writeMetaSafe(
+    db,
+    uid,
+    { settings: localState.settings, shopName: localState.settings?.shopName || 'محلي' },
+    now,
+    legacyInfo.isLegacyMonolithic
+  );
+
+  const t = new Date();
+  const hhmm = `${String(t.getHours()).padStart(2, '0')}:${String(t.getMinutes()).padStart(2, '0')}`;
+  onStatus?.({ state: 'synced', label: `متزامن أونلاين ${hhmm}` });
+  return { uploaded: ops.length };
+}
+
+// --- Pure ID-Keyed Merger with Delete-Wins & Conflict Archiving ---
+export function mergeRemoteCollection(col, localArr, remoteDocs, uid, myDeviceId) {
+  const localMap = new Map((localArr || []).map((r) => [r.id, r]));
+  const resultMap = new Map(localMap);
+  const newConflicts = [];
+  let changed = false;
+
+  for (const remoteRaw of remoteDocs) {
+    const id = remoteRaw.id;
+    const remoteTs = Number(remoteRaw.clientUpdatedAt) || toEpochMs(remoteRaw.updatedAt) || 0;
+    const remote = { ...remoteRaw, id, updatedAt: remoteTs };
+    const local = localMap.get(id);
+
+    // 1. Delete-Wins Rule: deleted: true ALWAYS stays deleted across all devices and never resurrects!
+    if (remote.deleted === true) {
+      markTombstone(col, id, remoteTs);
+      if (resultMap.has(id)) {
+        resultMap.delete(id);
+        changed = true;
+      }
+      continue;
+    }
+
+    if (isTombstoned(col, id)) {
+      // Local knows this record is deleted — ignore stale remote non-deleted copy!
+      continue;
+    }
+
+    // 2. Brand-new remote record not present locally -> add cleanly!
+    if (!local) {
+      resultMap.set(id, { ...remote, deleted: false });
+      changed = true;
+      continue;
+    }
+
+    // 3. Same ID exists locally & remotely -> check if content differs
+    if (!recordsDiffer(local, remote)) {
+      // Update timestamp if remote serverTimestamp resolved newer
+      if (remoteTs > (Number(local.updatedAt) || 0)) {
+        resultMap.set(id, { ...local, updatedAt: remoteTs });
+        changed = true;
+      }
+      continue;
+    }
+
+    // 4. Content differs on same ID -> check if concurrent multi-device conflict!
+    const localTs = Number(local.updatedAt) || 0;
+    const hasPendingLocal = hasPendingQueueForRecord(uid, col, id);
+    const differentEditors = Boolean(
+      remote.lastEditorDeviceId &&
+      local.lastEditorDeviceId &&
+      remote.lastEditorDeviceId !== local.lastEditorDeviceId
+    );
+    const neitherBasedOnOther =
+      Number(remote.baseUpdatedAt || 0) !== localTs &&
+      Number(local.baseUpdatedAt || 0) !== remoteTs;
+    const isTrueConflict = hasPendingLocal || (differentEditors && neitherBasedOnOther);
+
+    if (remoteTs >= localTs) {
+      // Remote is newer (or tie) -> remote wins
+      if (isTrueConflict) {
+        const conflict = {
+          id: `conf_${col}_${id}_${remoteTs}_${localTs}`,
+          col,
+          recordId: id,
+          detectedAt: new Date().toISOString(),
+          winnerSide: 'remote',
+          winnerUpdatedAt: remoteTs,
+          loserUpdatedAt: localTs,
+          winner: { ...remote, deleted: false },
+          loser: { ...local, deleted: false }
+        };
+        addConflictEntry(conflict, uid);
+        newConflicts.push(conflict);
+      }
+      resultMap.set(id, { ...remote, deleted: false });
+      changed = true;
+    } else {
+      // Local is newer -> local wins, archive older remote version in Conflict Log!
+      if (isTrueConflict || (localTs > remoteTs && remote.lastEditorDeviceId !== myDeviceId)) {
+        const conflict = {
+          id: `conf_${col}_${id}_${localTs}_${remoteTs}`,
+          col,
+          recordId: id,
+          detectedAt: new Date().toISOString(),
+          winnerSide: 'local',
+          winnerUpdatedAt: localTs,
+          loserUpdatedAt: remoteTs,
+          winner: { ...local, deleted: false },
+          loser: { ...remote, deleted: false }
+        };
+        addConflictEntry(conflict, uid);
+        newConflicts.push(conflict);
+      }
+      // Keep local in resultMap
+    }
+  }
+
+  let mergedList = Array.from(resultMap.values());
+  if (col === 'transactions' || col === 'damages' || col === 'batches') {
+    mergedList.sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
+  }
+
+  return { mergedList, changed, newConflicts };
+}
+
+// --- Real-Time Per-Collection Subscriptions (onSnapshot for every collection + metadata doc) ---
+export function stopShopSyncV2() {
+  for (const unsub of activeUnsubs) {
+    try { unsub(); } catch { /* ignore */ }
+  }
+  activeUnsubs = [];
+  activeSubscribedUid = null;
+}
+
+export function subscribeShopV2(uid, { onCollectionSnapshot, onMetaSnapshot, onConflictsSnapshot, onStatus }) {
+  if (activeSubscribedUid === uid && activeUnsubs.length > 0) return;
+  stopShopSyncV2();
+  if (!uid) {
+    onStatus?.({ state: 'offline', label: 'محلي فقط' });
+    return;
+  }
+
+  const { db } = getFirebaseInstances();
+  activeSubscribedUid = uid;
+  onStatus?.({ state: 'connecting', label: 'جاري المزامنة...' });
+
+  const markSynced = () => {
+    const pending = getSyncQueue(uid).length;
+    if (pending > 0) {
+      onStatus?.({ state: 'connecting', label: `جاري المزامنة (${pending} بالانتظار)...` });
+      return;
+    }
+    const t = new Date();
+    const hhmm = `${String(t.getHours()).padStart(2, '0')}:${String(t.getMinutes()).padStart(2, '0')}`;
+    onStatus?.({ state: 'synced', label: `متزامن أونلاين ${hhmm}` });
+  };
+
+  // Subscribe to lightweight metadata doc shops/{uid}
+  const metaUnsub = onSnapshot(
+    doc(db, 'shops', uid),
+    (snap) => {
+      if (snap.exists()) {
+        const d = snap.data({ serverTimestamps: 'estimate' });
+        onMetaSnapshot?.({
+          settings: d.settings,
+          migratedV2: Boolean(d.migratedV2),
+          updatedAt: toEpochMs(d.updatedAt) || Number(d.clientUpdatedAt) || 0
+        });
+      }
+      markSynced();
+    },
+    (err) => {
+      const pending = getSyncQueue(uid).length;
+      onStatus?.({
+        state: 'error',
+        label: pending > 0 ? `محفوظ محلياً (${pending} بالانتظار)` : `غير متصل (${err.code || 'offline'})`
+      });
+    }
+  );
+  activeUnsubs.push(metaUnsub);
+
+  // Subscribe to EVERY subcollection independently under shops/{uid}/{col}
+  for (const col of SYNC_COLLECTIONS) {
+    const colRef = collection(db, 'shops', uid, col);
+    const unsub = onSnapshot(
+      colRef,
+      (querySnap) => {
+        const docs = [];
+        querySnap.forEach((docSnap) => {
+          const data = docSnap.data({ serverTimestamps: 'estimate' });
+          docs.push({ ...data, id: docSnap.id });
+        });
+        onCollectionSnapshot?.(col, docs);
+        markSynced();
+      },
+      (err) => {
+        const pending = getSyncQueue(uid).length;
+        onStatus?.({
+          state: 'error',
+          label: pending > 0 ? `محفوظ محلياً (${pending} بالانتظار)` : `غير متصل (${err.code || 'offline'})`
+        });
+      }
+    );
+    activeUnsubs.push(unsub);
+  }
+
+  // Subscribe to Owner Conflict Log subcollection shops/{uid}/conflicts
+  const confUnsub = onSnapshot(
+    collection(db, 'shops', uid, 'conflicts'),
+    (qSnap) => {
+      const remoteConfs = [];
+      qSnap.forEach((ds) => remoteConfs.push({ ...ds.data(), id: ds.id }));
+      const merged = mergeRemoteConflicts(remoteConfs);
+      onConflictsSnapshot?.(merged);
+    },
+    () => {}
+  );
+  activeUnsubs.push(confUnsub);
+}
