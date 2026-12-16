@@ -209,7 +209,7 @@ export default function PartiesView({
                 <label className="form-label">الخزنة / البنك</label>
                 <select className="select" value={payVaultId} onChange={(e) => setPayVaultId(e.target.value)}>
                   {state.vaults.map((v) => (
-                    <option key={v.id} value={v.id}>{v.name} ({v.balance} {cur})</option>
+                    <option key={v.id} value={v.id}>{v.name} ({formatMoney(v.balance, cur)})</option>
                   ))}
                 </select>
               </div>

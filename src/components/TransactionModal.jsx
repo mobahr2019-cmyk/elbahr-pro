@@ -312,7 +312,7 @@ export default function TransactionModal({
               <select className="select" value={vaultId} onChange={(e) => setVaultId(e.target.value)}>
                 {state.vaults.map((v) => (
                   <option key={v.id} value={v.id}>
-                    {v.name} — الرصيد: {v.balance} {state.settings.currency}
+                    {v.name} — الرصيد: {formatMoney(v.balance, state.settings.currency)}
                   </option>
                 ))}
               </select>
@@ -324,7 +324,7 @@ export default function TransactionModal({
                 <option value="">-- اختار من القائمة --</option>
                 {(type === 'purchase' ? suppliers : customers).map((p) => (
                   <option key={p.id} value={p.id}>
-                    {p.name} (الرصيد الحالي: {p.balance} {state.settings.currency})
+                    {p.name} (الرصيد الحالي: {formatMoney(p.balance, state.settings.currency)})
                   </option>
                 ))}
               </select>

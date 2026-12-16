@@ -338,13 +338,13 @@ resetWorld();
   const flush = await flushSyncQueue(UID, () => {});
 
   const localParty = local.parties.find((p) => p.id === 'party_credit');
-  check('local customer balance is 200', Number(localParty?.balance) === 200, String(localParty?.balance));
+  check('local customer balance is 200 pounds (20000 piastres)', Number(localParty?.balance) === 20000, String(localParty?.balance));
   check('queue is empty after the flush', getSyncQueue(UID).length === 0, `queued ${getSyncQueue(UID).length}`);
   check('flush reported no error', !flush.error, flush.error?.message || '');
 
   const cloudParty = __mock.docs.get(`shops/${UID}/parties/party_credit`);
   check('cloud party document exists', Boolean(cloudParty), 'missing');
-  check('cloud party balance is 200', Number(cloudParty?.balance) === 200, String(cloudParty?.balance));
+  check('cloud party balance is 20000 piastres', Number(cloudParty?.balance) === 20000, String(cloudParty?.balance));
   check('cloud party carries an updatedAt', Boolean(cloudParty?.updatedAt), 'no updatedAt');
 
   // A second device loading the same shop from the cloud
@@ -355,7 +355,7 @@ resetWorld();
   }
   const merged = mergeRemoteCollection('parties', secondDeviceParties, remoteDocs, UID, 'DEV_SECOND');
   const secondParty = merged.mergedList.find((p) => p.id === 'party_credit');
-  check('second device sees balance 200', Number(secondParty?.balance) === 200, String(secondParty?.balance));
+  check('second device sees the same balance', Number(secondParty?.balance) === 20000, String(secondParty?.balance));
 }
 
 // ---------------------------------------------------------------- scenario 6
@@ -603,11 +603,11 @@ resetWorld();
   check('today profit deducts cost, parts and expenses', stats.todayProfit === 55, String(stats.todayProfit));
 
   const fractional = { ...createInitialState(), transactions: [
-    { id: 'f1', type: 'income', amount: 0.1, dateKey: today, monthKey: today.slice(0, 7) },
-    { id: 'f2', type: 'income', amount: 0.2, dateKey: today, monthKey: today.slice(0, 7) }
+    { id: 'f1', type: 'income', amount: 10, dateKey: today, monthKey: today.slice(0, 7) },
+    { id: 'f2', type: 'income', amount: 20, dateKey: today, monthKey: today.slice(0, 7) }
   ] };
-  check('fractional amounts total cleanly', computeDashboardStats(fractional).todayIncome === 0.3, String(computeDashboardStats(fractional).todayIncome));
-  check('roundMoney keeps two decimals', roundMoney(0.1 + 0.2) === 0.3, String(roundMoney(0.1 + 0.2)));
+  check('ten piastres plus twenty is thirty', computeDashboardStats(fractional).todayIncome === 30, String(computeDashboardStats(fractional).todayIncome));
+  check('roundMoney rounds to whole piastres', roundMoney(0.1 + 0.2) === 0 && roundMoney(30) === 30, String(roundMoney(0.1 + 0.2)));
 }
 
 // ---------------------------------------------------------------- scenario 12
@@ -636,6 +636,70 @@ resetWorld();
   const poor = { ...base, vaults: [{ id: 'v_cash_main', name: 'خزنة', type: 'cash', balance: 1000, createdAt: new Date().toISOString() }] };
   z = computeZakat(poor);
   check('below nisab means nothing due even with a clock', z.eligible === false && z.zakatDue === 0);
+}
+
+// ---------------------------------------------------------------- scenario 13
+section('13. a licence needs an explicit plan and an expiry');
+resetWorld();
+{
+  const { refreshLicense } = await import('../src/utils/licensing.js');
+  const { setDoc } = await import('./mocks/firebase-firestore.mjs');
+  const code = getOrCreateDeviceCode();
+  const path = `licenses/${code}`;
+
+  await setDoc({ path }, { status: 'active' });
+  let status = await refreshLicense();
+  check('a document with only a status grants nothing', status.active === false, JSON.stringify(status.reason));
+
+  await setDoc({ path }, { status: 'active', plan: '1M' }, { merge: true });
+  status = await refreshLicense();
+  check('a plan with no expiry grants nothing', status.active === false, JSON.stringify(status.reason));
+
+  await setDoc({ path }, { status: 'active', plan: '1M', expiresAt: Date.now() + 86400000 }, { merge: true });
+  status = await refreshLicense();
+  check('a plan with an expiry activates', status.active === true, JSON.stringify(status.reason));
+
+  await setDoc({ path }, { status: 'active', plan: 'PM', expiresAt: 0 }, { merge: true });
+  status = await refreshLicense();
+  check('an explicit permanent plan activates', status.active === true, JSON.stringify(status.reason));
+}
+
+// ---------------------------------------------------------------- scenario 14
+section('14. the piastre migration keeps every sum and runs once');
+resetWorld();
+{
+  const { migrateStateToPiastres, revertPiastresMigration, formatMoney, toMinor } = await import('../src/data/accountingEngine.js');
+  const pounds = {
+    ...createInitialState(),
+    vaults: [{ id: 'v_cash_main', name: 'خزنة', type: 'cash', balance: 1865.4, createdAt: new Date().toISOString() }],
+    parties: [{ id: 'p1', name: 'عميل', role: 'customer', balance: 200.15, createdAt: new Date().toISOString() }],
+    products: [{ id: 'pr1', name: 'شاحن', qty: 2, buyPrice: 30.5, sellPrice: 65.99, createdAt: new Date().toISOString() }],
+    transactions: [{ id: 't1', type: 'accessory', amount: 65.99, partsCost: 0, dateKey: '2026-12-16', monthKey: '2026-12',
+      items: [{ productId: 'pr1', qty: 1, buyPrice: 30.5, sellPrice: 65.99 }] }],
+    batches: [{ id: 'b1', totalIncome: 65.99, totalExpense: 12.3, netProfit: 53.69, cashSnapshot: 1865.4, banksSnapshot: 0 }],
+    damages: [{ id: 'd1', totalLoss: 15.25 }]
+  };
+
+  const { state: minor, migrated } = migrateStateToPiastres(pounds);
+  check('migration reports that it ran', migrated === true);
+  check('vault balance becomes piastres', minor.vaults[0].balance === 186540, String(minor.vaults[0].balance));
+  check('party balance becomes piastres', minor.parties[0].balance === 20015, String(minor.parties[0].balance));
+  check('product prices become piastres', minor.products[0].buyPrice === 3050 && minor.products[0].sellPrice === 6599);
+  check('sale amount and its item prices convert', minor.transactions[0].amount === 6599 && minor.transactions[0].items[0].buyPrice === 3050);
+  check('batch totals convert', minor.batches[0].totalIncome === 6599 && minor.batches[0].netProfit === 5369);
+  check('damage total converts', minor.damages[0].totalLoss === 1525);
+
+  const sumsBefore = pounds.vaults[0].balance + pounds.parties[0].balance;
+  const sumsAfter = (minor.vaults[0].balance + minor.parties[0].balance) / 100;
+  check('sums are unchanged to the piastre', Math.abs(sumsBefore - sumsAfter) < 0.0001, `${sumsBefore} vs ${sumsAfter}`);
+  check('the shop still reads pounds', formatMoney(minor.vaults[0].balance, '') === '1,865.40', formatMoney(minor.vaults[0].balance, ''));
+
+  const again = migrateStateToPiastres(minor);
+  check('running it twice changes nothing', again.migrated === false && again.state.vaults[0].balance === 186540, String(again.state.vaults[0].balance));
+
+  const back = revertPiastresMigration(minor);
+  check('the backup path restores the original values', back.reverted === true && Math.abs(back.state.vaults[0].balance - 1865.4) < 0.0001, String(back.state.vaults[0].balance));
+  check('toMinor rounds to whole piastres', toMinor(65.99) === 6599 && toMinor(0.1 + 0.2) === 30);
 }
 
 console.log(`\n${failures === 0 ? 'ALL PASS' : `${failures} FAILING`}`);

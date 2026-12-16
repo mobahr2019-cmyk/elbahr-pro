@@ -20,6 +20,125 @@ export function monthKeyFromDate(dateKey) {
   return String(dateKey || todayDateKey()).slice(0, 7);
 }
 
+// --- Money unit -------------------------------------------------------------
+// Money is stored as integer piastres: 12.34 pounds is 1234. Integers cannot drift the
+// way floats do, so a shop's totals always add up exactly. Everything the shop types is
+// in pounds and is converted on the way in; everything shown is converted on the way out.
+export const MONEY_UNIT = 'piastres';
+const MONEY_FIELDS = {
+  transactions: ['amount', 'partsCost'],
+  vaults: ['balance'],
+  parties: ['balance'],
+  products: ['buyPrice', 'sellPrice'],
+  batches: ['totalIncome', 'totalExpense', 'netProfit', 'cashSnapshot', 'banksSnapshot'],
+  damages: ['totalLoss', 'buyPrice']
+};
+const MONEY_SETTINGS = ['goldPricePerGram', 'monthlyGoal'];
+const PRE_MIGRATION_BACKUP_KEY = 'hesabati_pre_piastres_backup_v1';
+
+export function toMinor(pounds) {
+  const num = Number(pounds);
+  if (!Number.isFinite(num)) return 0;
+  return Math.round(num * 100);
+}
+
+export function fromMinor(piastres) {
+  const num = Number(piastres);
+  if (!Number.isFinite(num)) return 0;
+  return num / 100;
+}
+
+function convertMoney(value, direction) {
+  if (value === undefined || value === null || value === '') return value;
+  const num = Number(value);
+  if (!Number.isFinite(num)) return value;
+  return direction === 'toMinor' ? Math.round(num * 100) : num / 100;
+}
+
+export function convertCollectionMoney(collection, records, direction) {
+  const fields = MONEY_FIELDS[collection];
+  if (!fields || !Array.isArray(records)) return records;
+  return records.map((record) => {
+    if (!record || typeof record !== 'object') return record;
+    const next = { ...record };
+    for (const field of fields) {
+      if (field in next) next[field] = convertMoney(next[field], direction);
+    }
+    if (collection === 'transactions' && Array.isArray(next.items)) {
+      next.items = next.items.map((item) => ({
+        ...item,
+        buyPrice: 'buyPrice' in item ? convertMoney(item.buyPrice, direction) : item.buyPrice,
+        sellPrice: 'sellPrice' in item ? convertMoney(item.sellPrice, direction) : item.sellPrice
+      }));
+    }
+    return next;
+  });
+}
+
+// One-time, idempotent move of a whole shop to integer piastres. A state that already
+// carries moneyUnit === 'piastres' is returned untouched, so running it twice is safe.
+export function migrateStateToPiastres(state) {
+  if (!state || typeof state !== 'object') return { state, migrated: false };
+  if (state.moneyUnit === MONEY_UNIT) return { state, migrated: false };
+
+  const next = { ...state };
+  for (const collection of Object.keys(MONEY_FIELDS)) {
+    if (Array.isArray(next[collection])) {
+      next[collection] = convertCollectionMoney(collection, next[collection], 'toMinor');
+    }
+  }
+  if (next.settings && typeof next.settings === 'object') {
+    const settings = { ...next.settings };
+    for (const field of MONEY_SETTINGS) {
+      if (field in settings) settings[field] = convertMoney(settings[field], 'toMinor');
+    }
+    next.settings = settings;
+  }
+  next.moneyUnit = MONEY_UNIT;
+  next.moneyMigratedAt = Date.now();
+  return { state: next, migrated: true };
+}
+
+// Undo, for the case where the migration is wrong: the backup is written before the
+// conversion, and this puts the shop back exactly as it was.
+export function revertPiastresMigration(state) {
+  if (!state || state.moneyUnit !== MONEY_UNIT) return { state, reverted: false };
+  const next = { ...state };
+  for (const collection of Object.keys(MONEY_FIELDS)) {
+    if (Array.isArray(next[collection])) {
+      next[collection] = convertCollectionMoney(collection, next[collection], 'fromMinor');
+    }
+  }
+  if (next.settings && typeof next.settings === 'object') {
+    const settings = { ...next.settings };
+    for (const field of MONEY_SETTINGS) {
+      if (field in settings) settings[field] = convertMoney(settings[field], 'fromMinor');
+    }
+    next.settings = settings;
+  }
+  delete next.moneyUnit;
+  delete next.moneyMigratedAt;
+  return { state: next, reverted: true };
+}
+
+export function backupBeforeMoneyMigration(state) {
+  try {
+    localStorage.setItem(PRE_MIGRATION_BACKUP_KEY, JSON.stringify({ takenAt: new Date().toISOString(), state }));
+    return PRE_MIGRATION_BACKUP_KEY;
+  } catch {
+    return null;
+  }
+}
+
+export function readPreMoneyMigrationBackup() {
+  try {
+    const raw = localStorage.getItem(PRE_MIGRATION_BACKUP_KEY);
+    return raw ? JSON.parse(raw) : null;
+  } catch {
+    return null;
+  }
+}
+
 export function createInitialState() {
   const now = new Date().toISOString();
   return {
@@ -58,7 +177,7 @@ export function loadState() {
     if (!raw) return createInitialState();
     const parsed = JSON.parse(raw);
     const base = createInitialState();
-    return {
+    const loaded = {
       ...base,
       ...parsed,
       settings: { ...base.settings, ...(parsed.settings || {}) },
@@ -68,8 +187,15 @@ export function loadState() {
       employees: Array.isArray(parsed.employees) && parsed.employees.length ? parsed.employees : base.employees,
       transactions: Array.isArray(parsed.transactions) ? parsed.transactions : [],
       damages: Array.isArray(parsed.damages) ? parsed.damages : [],
-      batches: Array.isArray(parsed.batches) ? parsed.batches : []
+      batches: Array.isArray(parsed.batches) ? parsed.batches : [],
+      moneyUnit: parsed.moneyUnit
     };
+    const { state: migrated, migrated: didMigrate } = migrateStateToPiastres(loaded);
+    if (didMigrate) {
+      backupBeforeMoneyMigration(loaded);
+      try { localStorage.setItem(STORAGE_KEY, JSON.stringify(migrated)); } catch { /* keep going */ }
+    }
+    return migrated;
   } catch {
     return createInitialState();
   }
@@ -223,7 +349,7 @@ function adjustVault(vaults, vaultId, delta, enforceNonNegative = true) {
   if (idx === -1) throw new Error('الخزنة أو البنك المختار غير موجود');
   const nextBal = Number((vaults[idx].balance + delta).toFixed(2));
   if (enforceNonNegative && nextBal < -0.001) {
-    throw new Error(`رصيد "${vaults[idx].name}" غير كافي! المتاح حالياً ${vaults[idx].balance.toLocaleString('ar-EG')} ج.م`);
+    throw new Error(`رصيد "${vaults[idx].name}" غير كافي! المتاح حالياً ${fromMinor(vaults[idx].balance).toLocaleString('ar-EG')} ج.م`);
   }
   vaults[idx].balance = Math.max(0, nextBal);
 }
@@ -359,7 +485,7 @@ export function addTransaction(state, payload) {
     batchId: null, // open current day/batch
     type: payload.type,
     title: (payload.title || '').trim() || getDefaultTitleForType(payload.type),
-    amount: Number(amt.toFixed(2)),
+    amount: toMinor(amt),
     paymentMethod: payload.paymentMethod || 'cash',
     vaultId: payload.vaultId || state.vaults[0]?.id || '',
     toVaultId: payload.toVaultId || '',
@@ -368,11 +494,17 @@ export function addTransaction(state, payload) {
     brand: (payload.brand || '').trim(),
     deviceModel: (payload.deviceModel || '').trim(),
     fault: (payload.fault || '').trim(),
-    partsCost: Number(payload.partsCost) || 0,
+    partsCost: toMinor(payload.partsCost) || 0,
     maintenanceStatus: payload.maintenanceStatus || 'done',
     employeeId: payload.employeeId || '',
     employeeName: payload.employeeName || state.employees.find((e) => e.id === payload.employeeId)?.name || '',
-    items: Array.isArray(payload.items) ? payload.items : [],
+    items: Array.isArray(payload.items)
+      ? payload.items.map((item) => ({
+          ...item,
+          buyPrice: toMinor(item.buyPrice),
+          sellPrice: toMinor(item.sellPrice)
+        }))
+      : [],
     notes: (payload.notes || '').trim()
   };
 
@@ -417,7 +549,7 @@ export function updateTransaction(state, txId, updates) {
   const updatedTx = {
     ...existing,
     ...updates,
-    amount: Number(amt.toFixed(2)),
+    amount: toMinor(amt),
     dateKey: nextDateKey,
     monthKey: monthKeyFromDate(nextDateKey),
     partyName: updates.partyId !== undefined
@@ -570,7 +702,8 @@ export function getTypeMeta(type) {
 export function roundMoney(value) {
   const num = Number(value);
   if (!Number.isFinite(num)) return 0;
-  return Math.round((num + Number.EPSILON) * 100) / 100;
+  // Values are integer piastres, so the only rounding left is to the nearest piastre.
+  return Math.round(num);
 }
 
 // Cost of the goods sold in one movement (accessory sales carry their own buy price).
@@ -792,7 +925,11 @@ export function computeMonthlyReport(state, monthKey = 'all') {
 
 export function formatMoney(val, currency = 'ج.م', hide = false) {
   if (hide) return '••••';
-  const num = Number(val) || 0;
-  const formatted = num.toLocaleString('en-US', { maximumFractionDigits: 2 });
+  // Stored values are integer piastres; the shop reads pounds.
+  const num = fromMinor(val);
+  const formatted = num.toLocaleString('en-US', {
+    minimumFractionDigits: Number.isInteger(num) ? 0 : 2,
+    maximumFractionDigits: 2
+  });
   return currency ? `${formatted} ${currency}` : formatted;
 }

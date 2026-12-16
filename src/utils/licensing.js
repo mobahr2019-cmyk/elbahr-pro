@@ -33,6 +33,20 @@ const GRACE_PERMANENT_MS = 30 * 24 * 60 * 60 * 1000;
 // How often the app re-asks the server in the background.
 export const LICENCE_RECHECK_MS = 30 * 60 * 1000;
 
+// A licence is only valid with an explicit plan, and with either an expiry date or a
+// plan that means permanent. A document that merely carries status: active grants
+// nothing, so a half-written record can never hand out a lifetime licence.
+const VALID_PLANS = ['1H', '1D', '7D', '1M', '1Y', 'PM'];
+
+export function licenceIsWellFormed(data) {
+  const plan = String(data?.plan || '');
+  if (!VALID_PLANS.includes(plan)) return { ok: false, error: 'missing_plan' };
+  const expiresAt = Number(data?.expiresAt) || 0;
+  const permanent = plan === 'PM' || data?.permanent === true;
+  if (!permanent && expiresAt <= 0) return { ok: false, error: 'missing_expiry' };
+  return { ok: true, plan, expiresAt, permanent };
+}
+
 export const PLAN_LABELS = {
   '1H': 'ساعة واحدة',
   '1D': 'يوم واحد',
@@ -194,7 +208,11 @@ function tokenLicenceFor(deviceCode) {
   if (!payload) return null;
   if (normalizeDeviceCode(payload.d) !== normalizeDeviceCode(deviceCode)) return null;
   const now = getEffectiveNow();
-  const expiresAt = Number(payload.e) || 0;
+  const plan = String(payload.p || '');
+  const permanent = plan === 'PM' || payload.pm === true;
+  if (!VALID_PLANS.includes(plan)) return null;
+  const expiresAt = permanent ? 0 : Number(payload.e) || 0;
+  if (!permanent && expiresAt <= 0) return null;
   if (expiresAt && now >= expiresAt) return null;
   return {
     active: true,
@@ -202,8 +220,8 @@ function tokenLicenceFor(deviceCode) {
     deviceCode,
     source: 'token',
     license: {
-      plan: payload.p || 'PM',
-      planLabel: PLAN_LABELS[payload.p] || PLAN_LABELS.PM,
+      plan,
+      planLabel: PLAN_LABELS[plan],
       expiresAt,
       issuedAt: Number(payload.i) || 0,
       checkedAt: Number(payload.i) || 0,
@@ -225,8 +243,13 @@ export function getStoredLicenseStatus() {
   }
 
   const now = getEffectiveNow();
+  if (!licenceIsWellFormed(cached).ok) {
+    const tokenLicense = tokenLicenceFor(deviceCode);
+    if (tokenLicense) return tokenLicense;
+    return { active: false, reason: 'invalid_licence', deviceCode, license: null, cached };
+  }
   const license = {
-    plan: cached.plan || 'PM',
+    plan: cached.plan,
     planLabel: PLAN_LABELS[cached.plan] || PLAN_LABELS.PM,
     expiresAt: Number(cached.expiresAt) || 0,
     issuedAt: Number(cached.issuedAt) || 0,
@@ -260,11 +283,13 @@ export function getStoredLicenseStatus() {
 }
 
 function applyLicenceDoc(deviceCode, data) {
+  const shape = licenceIsWellFormed(data);
+  if (!shape.ok) return null;
   const cached = {
     deviceCode,
     status: data?.status === 'revoked' ? 'revoked' : 'active',
-    plan: data?.plan || 'PM',
-    expiresAt: Number(data?.expiresAt) || 0,
+    plan: shape.plan,
+    expiresAt: shape.permanent ? 0 : shape.expiresAt,
     issuedAt: Number(data?.issuedAt) || 0,
     shopName: data?.shopName || '',
     checkedAt: Date.now()
@@ -293,6 +318,19 @@ export async function refreshLicense() {
       };
     }
     const data = snap.data();
+    if (!licenceIsWellFormed(data).ok) {
+      localStorage.removeItem(LICENSE_CACHE_KEY);
+      const tokenStatus = readTokenPayload() ? getStoredLicenseStatus() : null;
+      if (tokenStatus?.active) return { ...tokenStatus, checked: true };
+      return {
+        active: false,
+        reason: 'invalid_licence',
+        deviceCode,
+        license: null,
+        cached: null,
+        checked: true
+      };
+    }
     applyLicenceDoc(deviceCode, data);
     if (data?.status === 'revoked') {
       // Revocation beats any signed code the device is holding.
@@ -336,6 +374,8 @@ export function describeLicenceProblem(reason) {
   switch (reason) {
     case 'not_found':
       return 'مفيش ترخيص متسجل للجهاز ده لحد الآن — ابعت كود الجهاز للمطور واطلب تفعيل.';
+    case 'invalid_licence':
+      return 'بيانات الترخيص المسجل غير مكتملة (المدة أو تاريخ الانتهاء ناقص) — تواصل مع المطور.';
     case 'revoked':
       return 'تم إلغاء ترخيص الجهاز ده. تواصل مع المطور.';
     case 'expired':
