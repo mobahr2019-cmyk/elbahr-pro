@@ -391,5 +391,47 @@ resetWorld();
   check('a genuine conflict after the fix is kept', getConflicts().length === 1, `got ${getConflicts().length}`);
 }
 
+// ---------------------------------------------------------------- scenario 7
+section('7. licence: server-verified, revocable, expiry and offline grace');
+resetWorld();
+{
+  const { refreshLicense, getStoredLicenseStatus } = await import('../src/utils/licensing.js');
+  const { setDoc } = await import('./mocks/firebase-firestore.mjs');
+  const code = getOrCreateDeviceCode();
+  const licencePath = `licenses/${code}`;
+
+  let status = await refreshLicense();
+  check('no licence document means not activated', status.active === false && status.reason === 'not_found', JSON.stringify(status.reason));
+
+  await setDoc({ path: licencePath }, { status: 'active', plan: 'PM', expiresAt: 0, issuedAt: Date.now() });
+  status = await refreshLicense();
+  check('a permanent licence activates the device', status.active === true, JSON.stringify(status.reason));
+  check('the app reads it back from the cache', getStoredLicenseStatus().active === true);
+
+  await setDoc({ path: licencePath }, { status: 'revoked' }, { merge: true });
+  status = await refreshLicense();
+  check('a revoked licence locks the device on the next check', status.active === false && status.reason === 'revoked', JSON.stringify(status.reason));
+
+  await setDoc({ path: licencePath }, { status: 'active', plan: '1H', expiresAt: Date.now() - 1000, issuedAt: Date.now() - 7200000 }, { merge: true });
+  status = await refreshLicense();
+  check('an expired licence locks the device', status.active === false && status.reason === 'expired', JSON.stringify(status.reason));
+
+  await setDoc({ path: licencePath }, { status: 'active', plan: '1M', expiresAt: Date.now() + 20 * 86400000, issuedAt: Date.now() }, { merge: true });
+  status = await refreshLicense();
+  check('a month licence is active while online', status.active === true);
+
+  __mock.setFailReads(true);
+  status = await refreshLicense();
+  check('offline keeps working on the cached licence', status.active === true && status.offline === true, JSON.stringify({ active: status.active, reason: status.reason }));
+
+  const cacheKey = 'hp_license_v2';
+  const cached = JSON.parse(storage.getItem(cacheKey));
+  cached.checkedAt = Date.now() - 8 * 86400000;
+  storage.setItem(cacheKey, JSON.stringify(cached));
+  status = getStoredLicenseStatus();
+  check('offline past the grace window asks for a connection', status.active === false && status.reason === 'needs_connection', JSON.stringify(status.reason));
+  __mock.setFailReads(false);
+}
+
 console.log(`\n${failures === 0 ? 'ALL PASS' : `${failures} FAILING`}`);
 process.exitCode = failures === 0 ? 0 : 1;

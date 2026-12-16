@@ -1,17 +1,48 @@
-import React, { useState } from 'react';
-import { Copy, MessageCircle, KeyRound, ShieldCheck, Check, Settings2 } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import { Copy, MessageCircle, ShieldCheck, RefreshCw, Check, WifiOff } from 'lucide-react';
 import {
-  activateDeviceWithKey,
-  getAdminConfig,
-  getOrCreateDeviceCode
+  describeLicenceProblem,
+  getOrCreateDeviceCode,
+  getSupportConfig,
+  refreshLicense
 } from '../utils/licensing';
 
-export default function ActivationScreen({ reason, onActivated, onOpenAdmin, onNotify }) {
+const AUTO_CHECK_MS = 20000;
+
+export default function ActivationScreen({ reason, onActivated, onNotify }) {
   const deviceCode = getOrCreateDeviceCode();
-  const adminCfg = getAdminConfig();
-  const [keyInput, setKeyInput] = useState('');
-  const [error, setError] = useState('');
+  const support = getSupportConfig();
+  const [status, setStatus] = useState({ checking: false, message: '', kind: 'info' });
   const [copied, setCopied] = useState(false);
+  const timerRef = useRef(null);
+
+  const check = async ({ quiet = false } = {}) => {
+    if (!quiet) setStatus({ checking: true, message: 'جاري التحقق من الترخيص...', kind: 'info' });
+    const result = await refreshLicense();
+    if (result.active) {
+      setStatus({ checking: false, message: 'تم التفعيل بنجاح', kind: 'success' });
+      onNotify?.(`تم تفعيل البرنامج (${result.license?.planLabel || 'مفعّل'})`, 'success');
+      onActivated?.(result);
+      return result;
+    }
+    if (result.offline) {
+      setStatus({ checking: false, message: describeLicenceProblem('offline'), kind: 'warn' });
+      return result;
+    }
+    setStatus({ checking: false, message: describeLicenceProblem(result.reason), kind: 'warn' });
+    return result;
+  };
+
+  useEffect(() => {
+    check({ quiet: true });
+    timerRef.current = setInterval(() => {
+      check({ quiet: true });
+    }, AUTO_CHECK_MS);
+    return () => {
+      if (timerRef.current) clearInterval(timerRef.current);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const handleCopy = async () => {
     try {
@@ -25,28 +56,12 @@ export default function ActivationScreen({ reason, onActivated, onOpenAdmin, onN
   };
 
   const handleWhatsApp = () => {
-    const phone = String(adminCfg.developerWhatsapp || '').replace(/[^\d]/g, '');
-    const msg = encodeURIComponent(
-      `السلام عليكم، محتاج كود تفعيل برنامج البحر برو.\nكود الجهاز:\n${deviceCode}`
+    const phone = String(support.developerWhatsapp || '').replace(/[^\d]/g, '');
+    const message = encodeURIComponent(
+      `السلام عليكم، محتاج تفعيل برنامج البحر برو.\nكود الجهاز:\n${deviceCode}`
     );
-    const url = phone ? `https://wa.me/${phone}?text=${msg}` : `https://wa.me/?text=${msg}`;
+    const url = phone ? `https://wa.me/${phone}?text=${message}` : `https://wa.me/?text=${message}`;
     window.open(url, '_blank', 'noopener,noreferrer');
-  };
-
-  const handleActivate = (e) => {
-    e.preventDefault();
-    setError('');
-    if (!keyInput.trim()) {
-      setError('الصق كود التفعيل أولاً');
-      return;
-    }
-    const res = activateDeviceWithKey(keyInput);
-    if (!res.valid) {
-      setError(res.error || 'كود التفعيل غير صحيح');
-      return;
-    }
-    onNotify?.(`تم تفعيل البرنامج بنجاح (${res.license.durationLabel})`, 'success');
-    onActivated?.(res.license);
   };
 
   return (
@@ -60,83 +75,71 @@ export default function ActivationScreen({ reason, onActivated, onOpenAdmin, onN
           <span className="pill-badge gold">البحر برو</span>
         </div>
 
-        <p style={{ fontSize: '0.84rem', color: 'var(--muted)', marginBottom: 14, lineHeight: 1.7 }}>
-          <strong style={{ color: 'var(--red)' }}>تنبيه مهم:</strong> البيانات المحلية محفوظة جوه المتصفح، ومسح بيانات المتصفح أو الكاش بيمسح بيانات المحل — احرص على المزامنة السحابية أو حفظ نسخة احتياطية باستمرار. ابعت كود الجهاز اللي تحت لـ{' '}
-          <strong style={{ color: 'var(--text)' }}>{adminCfg.developerName}</strong> على واتساب، وهيبعتلك كود التفعيل تحطه في الخانة اللي تحت.
+        <p className="text-muted" style={{ marginBottom: 12, lineHeight: 1.7 }}>
+          التفعيل مرتبط بكود الجهاز ده. ابعت الكود للمطور على واتساب، وأول ما يتم التفعيل البرنامج هيفتح
+          لوحده — مفيش كود تدخله بنفسك.
         </p>
 
-        {reason && reason !== 'not_activated' && (
-          <div
-            style={{
-              background: 'var(--danger-bg)',
-              color: 'var(--red)',
-              border: '1px solid rgba(248,113,113,0.3)',
-              borderRadius: 11,
-              padding: '8px 12px',
-              fontSize: '0.82rem',
-              marginBottom: 12,
-              fontWeight: 700
-            }}
-          >
-            {reason}
-          </div>
-        )}
-
-        <div className="form-group">
-          <label className="form-label">كود الجهاز</label>
-          <div className="device-code-box">{deviceCode}</div>
-          <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-start' }}>
-            <button type="button" className="chip-btn" onClick={handleCopy}>
-              {copied ? <Check size={15} color="var(--green)" /> : <Copy size={15} />}
-              {copied ? 'تم النسخ' : 'نسخ الكود'}
-            </button>
-            <button
-              type="button"
-              className="chip-btn"
-              style={{ borderColor: 'rgba(52,211,153,0.45)', color: 'var(--green)' }}
-              onClick={handleWhatsApp}
-            >
-              <MessageCircle size={15} />
-              ابعته واتساب
-            </button>
-          </div>
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 8,
+            background: 'var(--surface-2, rgba(255,255,255,0.04))',
+            border: '1px solid var(--border, rgba(255,255,255,0.12))',
+            borderRadius: 10,
+            padding: '10px 12px',
+            marginBottom: 12
+          }}
+        >
+          <span dir="ltr" style={{ fontFamily: 'monospace', fontSize: '1.05rem', letterSpacing: 1 }}>
+            {deviceCode}
+          </span>
+          <button className="btn btn-secondary" type="button" onClick={handleCopy} style={{ padding: '6px 10px' }}>
+            {copied ? <Check size={16} color="var(--green)" /> : <Copy size={16} />}
+          </button>
         </div>
 
-        <form onSubmit={handleActivate} style={{ marginTop: 14 }}>
-          <div className="form-group">
-            <label className="form-label">كود التفعيل</label>
-            <input
-              className="input"
-              dir="ltr"
-              style={{ textAlign: 'center', fontFamily: 'Consolas, monospace', letterSpacing: 1 }}
-              placeholder="الصق الكود هنا (HP-...)"
-              value={keyInput}
-              onChange={(e) => setKeyInput(e.target.value)}
-            />
-          </div>
+        <button className="btn btn-primary btn-block" type="button" onClick={handleWhatsApp} style={{ marginBottom: 10 }}>
+          <MessageCircle size={16} /> إرسال الكود للمطور على واتساب
+        </button>
 
-          {error && (
-            <div style={{ color: 'var(--red)', fontSize: '0.82rem', fontWeight: 700, marginBottom: 10 }}>
-              {error}
-            </div>
-          )}
+        <button
+          className="btn btn-secondary btn-block"
+          type="button"
+          onClick={() => check()}
+          disabled={status.checking}
+          style={{ marginBottom: 12 }}
+        >
+          <RefreshCw size={16} /> {status.checking ? 'جاري التحقق...' : 'تحقق من التفعيل الآن'}
+        </button>
 
-          <button type="submit" className="btn btn-primary btn-block" style={{ padding: '12px' }}>
-            <KeyRound size={17} />
-            تفعيل
-          </button>
-        </form>
-
-        <div style={{ marginTop: 16, paddingTop: 12, borderTop: '1px solid var(--border)', textAlign: 'center' }}>
-          <button
-            type="button"
-            className="mini-btn"
-            style={{ margin: '0 auto', padding: '6px 12px' }}
-            onClick={onOpenAdmin}
+        {status.message ? (
+          <div
+            className="text-muted"
+            style={{
+              display: 'flex',
+              alignItems: 'flex-start',
+              gap: 8,
+              lineHeight: 1.7,
+              color: status.kind === 'success' ? 'var(--green)' : undefined
+            }}
           >
-            <Settings2 size={14} />
-            لوحة المطور (توليد أكواد التفعيل)
-          </button>
+            {status.kind === 'warn' ? <WifiOff size={16} /> : <ShieldCheck size={16} />}
+            <span>{status.message}</span>
+          </div>
+        ) : null}
+
+        {reason && !status.message ? (
+          <div className="text-muted" style={{ lineHeight: 1.7 }}>
+            {describeLicenceProblem(reason)}
+          </div>
+        ) : null}
+
+        <div className="text-muted" style={{ marginTop: 14, fontSize: '0.85rem' }}>
+          تنبيه: البيانات محفوظة جوه المتصفح، ومسح بيانات المتصفح بيمسح بيانات المحل — احرص على المزامنة
+          السحابية أو حفظ نسخة احتياطية باستمرار.
         </div>
       </div>
     </div>

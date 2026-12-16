@@ -2,6 +2,30 @@ rules_version = '2';
 
 service cloud.firestore {
   match /databases/{database}/documents {
+
+    // --- Licensing -------------------------------------------------------
+    // A licence is one document per device code, written only by the owner.
+    // Any client may read a licence it already knows the code for (that is how
+    // the app checks itself), but nobody can list them, and no customer can
+    // create or change one.
+    function isLicenceOwner() {
+      return request.auth != null
+        && exists(/databases/$(database)/documents/admins/$(request.auth.uid));
+    }
+
+    match /licenses/{deviceCode} {
+      allow get: if true;
+      allow list: if isLicenceOwner();
+      allow create, update, delete: if isLicenceOwner();
+    }
+
+    // Owner accounts for licence issuing. Written once from the console or by an
+    // existing owner; never from a customer build.
+    match /admins/{uid} {
+      allow get: if request.auth != null && request.auth.uid == uid;
+      allow list, create, update, delete: if false;
+    }
+
     // Settings / legacy backup document (per-user authenticated access only)
     match /hesabati_users/{userId} {
       allow read, write: if request.auth != null && request.auth.uid == userId;

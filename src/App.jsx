@@ -50,9 +50,11 @@ import {
   DEFAULT_DEVELOPER_NAME,
   DEFAULT_SUPPORT_DISPLAY,
   formatExpiryArabic,
-  getAdminConfig,
   getOrCreateDeviceCode,
-  getStoredLicenseStatus
+  getStoredLicenseStatus,
+  getSupportConfig,
+  LICENCE_RECHECK_MS,
+  refreshLicense
 } from './utils/licensing';
 import {
   logoutCloudAccount,
@@ -72,7 +74,6 @@ import {
   uploadLocalStateToV2
 } from './utils/syncEngineV2';
 import ActivationScreen from './components/ActivationScreen';
-import AdminKeygenModal from './components/AdminKeygenModal';
 import CreateAccountScreen from './components/CreateAccountScreen';
 import TransactionModal from './components/TransactionModal';
 import VaultsView from './components/VaultsView';
@@ -101,7 +102,6 @@ function formatDateTimeAr(ts) {
 
 export default function App() {
   const [licenseStatus, setLicenseStatus] = useState(() => getStoredLicenseStatus());
-  const [showAdminModal, setShowAdminModal] = useState(false);
 
   const [state, setState] = useState(() => loadState());
   const stateRef = useRef(state);
@@ -147,17 +147,31 @@ export default function App() {
     document.documentElement.setAttribute('data-theme', state.settings.theme || 'dark-gold');
   }, [state.settings.theme]);
 
-  // Periodically re-check time-limited license every 30s
+  // Re-evaluate the cached licence every 30s (so expiry lands without a reload), and
+  // ask the server again on load and then every LICENCE_RECHECK_MS, which is what
+  // makes a remote revocation or renewal take effect on a running device.
   useEffect(() => {
     const id = setInterval(() => {
       const next = getStoredLicenseStatus();
       setLicenseStatus((prev) => {
         if (prev.active && !next.active) {
-          notify('انتهت مدة التفعيل — يرجى إدخال كود جديد', 'error');
+          notify('انتهت مدة التفعيل أو تم إلغاؤها — راجع شاشة التفعيل', 'error');
         }
         return next;
       });
     }, 30000);
+    let cancelled = false;
+    const sync = async () => {
+      const next = await refreshLicense();
+      if (!cancelled) setLicenseStatus(next);
+    };
+    sync();
+    const remote = setInterval(sync, LICENCE_RECHECK_MS);
+    return () => {
+      cancelled = true;
+      clearInterval(id);
+      clearInterval(remote);
+    };
     return () => clearInterval(id);
   }, []);
 
@@ -666,16 +680,8 @@ export default function App() {
         <ActivationScreen
           reason={licenseStatus.reason}
           onActivated={() => setLicenseStatus(getStoredLicenseStatus())}
-          onOpenAdmin={() => setShowAdminModal(true)}
           onNotify={notify}
         />
-        {showAdminModal && (
-          <AdminKeygenModal
-            onClose={() => setShowAdminModal(false)}
-            onDeviceActivated={() => setLicenseStatus(getStoredLicenseStatus())}
-            onNotify={notify}
-          />
-        )}
       </>
     );
   }
@@ -874,7 +880,7 @@ export default function App() {
             className="btn btn-success btn-block"
             style={{ padding: '8px 10px', fontSize: '0.8rem' }}
             onClick={() => {
-              const wa = String(getAdminConfig().developerWhatsapp || '201002507970').replace(/[^\d]/g, '');
+              const wa = String(getSupportConfig().developerWhatsapp || '201002507970').replace(/[^\d]/g, '');
               const msg = encodeURIComponent(
                 `السلام عليكم، محتاج دعم فني لبرنامج البحر برو.\nكود الجهاز: ${getOrCreateDeviceCode()}`
               );
@@ -1352,7 +1358,6 @@ export default function App() {
               setLogoutForceConfirm(false);
               setLogoutModal(true);
             }}
-            onOpenAdmin={() => setShowAdminModal(true)}
             onExportBackup={handleExportBackup}
             onSelectBackupFile={handleSelectBackupFile}
             onLockLicense={() => {
@@ -1397,15 +1402,6 @@ export default function App() {
           activeEmployeeId={activeEmployeeId}
           onSave={handleSaveTx}
           onClose={() => setTxModal(null)}
-        />
-      )}
-
-      {/* Admin Key Generator Modal */}
-      {showAdminModal && (
-        <AdminKeygenModal
-          onClose={() => setShowAdminModal(false)}
-          onDeviceActivated={() => setLicenseStatus(getStoredLicenseStatus())}
-          onNotify={notify}
         />
       )}
 

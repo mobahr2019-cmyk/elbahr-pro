@@ -1,0 +1,217 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>لوحة تفعيل البحر برو — للمطور فقط</title>
+<style>
+  :root { color-scheme: dark; }
+  body { margin: 0; font-family: system-ui, -apple-system, "Segoe UI", Tahoma, sans-serif; background: #0f1115; color: #e7e9ee; }
+  .wrap { max-width: 760px; margin: 0 auto; padding: 28px 18px 60px; }
+  h1 { font-size: 1.3rem; margin: 0 0 4px; }
+  p.sub { color: #9aa3b2; margin: 0 0 22px; font-size: .9rem; line-height: 1.7; }
+  .card { background: #171a21; border: 1px solid #262b36; border-radius: 14px; padding: 18px; margin-bottom: 18px; }
+  label { display: block; font-size: .8rem; color: #9aa3b2; margin: 10px 0 4px; }
+  input, select, textarea { width: 100%; box-sizing: border-box; background: #0f1115; border: 1px solid #2b313d; color: #e7e9ee; border-radius: 9px; padding: 10px 12px; font-size: .95rem; }
+  button { background: #f5a65b; color: #1a1206; border: 0; border-radius: 9px; padding: 10px 16px; font-weight: 700; cursor: pointer; margin-top: 12px; }
+  button.ghost { background: transparent; color: #e7e9ee; border: 1px solid #2b313d; }
+  button:disabled { opacity: .55; cursor: default; }
+  .row { display: flex; gap: 10px; flex-wrap: wrap; }
+  .row > * { flex: 1 1 160px; }
+  table { width: 100%; border-collapse: collapse; font-size: .85rem; margin-top: 10px; }
+  th, td { text-align: right; padding: 8px 6px; border-bottom: 1px solid #232833; }
+  code { background: #0f1115; padding: 2px 6px; border-radius: 6px; }
+  .msg { margin-top: 12px; font-size: .88rem; line-height: 1.6; white-space: pre-wrap; }
+  .ok { color: #34d399; } .err { color: #f87171; } .muted { color: #9aa3b2; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>لوحة تفعيل البحر برو</h1>
+  <p class="sub">للمطور فقط. تُصدر ترخيصاً لكل كود جهاز يوصلك على واتساب. لا تُنشر هذه الصفحة ولا تُرفع مع البرنامج.</p>
+
+  <div class="card" id="loginCard">
+    <strong>تسجيل دخول المالك</strong>
+    <div class="row">
+      <div><label>البريد الإلكتروني</label><input id="email" type="email" autocomplete="username" /></div>
+      <div><label>كلمة المرور</label><input id="password" type="password" autocomplete="current-password" /></div>
+    </div>
+    <button id="signIn">دخول</button>
+    <div class="msg" id="loginMsg"></div>
+  </div>
+
+  <div class="card" id="panelCard" style="display:none">
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
+      <strong>مسجل كـ <span id="who"></span></strong>
+      <button class="ghost" id="signOut">خروج</button>
+    </div>
+    <div class="msg muted" id="authState"></div>
+
+    <hr style="border-color:#232833;margin:18px 0" />
+
+    <strong>إصدار ترخيص</strong>
+    <div class="row">
+      <div><label>كود الجهاز</label><input id="deviceCode" dir="ltr" placeholder="XXXX-XXXX-XXXX-XXXX" /></div>
+      <div><label>المدة</label>
+        <select id="plan">
+          <option value="1H">ساعة واحدة</option>
+          <option value="1D">يوم واحد</option>
+          <option value="7D">أسبوع</option>
+          <option value="1M">شهر</option>
+          <option value="1Y">سنة</option>
+          <option value="PM" selected>دائم</option>
+        </select>
+      </div>
+    </div>
+    <div class="row">
+      <div><label>اسم المحل (اختياري)</label><input id="shopName" /></div>
+      <div><label>ملاحظة (اختياري)</label><input id="note" placeholder="اسم العميل / رقمه" /></div>
+    </div>
+    <button id="issue">إصدار / تجديد الترخيص</button>
+    <div class="msg" id="issueMsg"></div>
+
+    <hr style="border-color:#232833;margin:18px 0" />
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
+      <strong>التراخيص المسجلة</strong>
+      <button class="ghost" id="reload">تحديث القائمة</button>
+    </div>
+    <table>
+      <thead><tr><th>كود الجهاز</th><th>الحالة</th><th>المدة</th><th>ينتهي</th><th>المحل</th><th></th></tr></thead>
+      <tbody id="rows"></tbody>
+    </table>
+    <div class="msg" id="listMsg"></div>
+  </div>
+</div>
+
+<script type="module">
+import { initializeApp } from 'https://www.gstatic.com/firebasejs/11.4.0/firebase-app.js';
+import {
+  getAuth, signInWithEmailAndPassword, signOut, onAuthStateChanged
+} from 'https://www.gstatic.com/firebasejs/11.4.0/firebase-auth.js';
+import {
+  getFirestore, doc, getDoc, setDoc, collection, getDocs, query, orderBy
+} from 'https://www.gstatic.com/firebasejs/11.4.0/firebase-firestore.js';
+
+const firebaseConfig = {
+  projectId: 'modeer-mobile-shop-26',
+  appId: '1:423200180940:web:4c22c290d556083e0c5069',
+  storageBucket: 'modeer-mobile-shop-26.firebasestorage.app',
+  apiKey: 'AIzaSyC_fEe-e9lWXeECFFpHbs8jXMT8J2tgQRQ',
+  authDomain: 'modeer-mobile-shop-26.firebaseapp.com',
+  messagingSenderId: '423200180940'
+};
+
+const app = initializeApp(firebaseConfig, 'elbahr-owner');
+const auth = getAuth(app);
+const db = getFirestore(app);
+
+const $ = (id) => document.getElementById(id);
+const planMs = { '1H': 3600e3, '1D': 86400e3, '7D': 7 * 86400e3, '1M': 30 * 86400e3, '1Y': 365 * 86400e3, PM: 0 };
+const planLabel = { '1H': 'ساعة', '1D': 'يوم', '7D': 'أسبوع', '1M': 'شهر', '1Y': 'سنة', PM: 'دائم' };
+const fmt = (ms) => (ms ? new Date(ms).toLocaleString('ar-EG') : 'دائم');
+
+function say(el, text, kind = '') {
+  const node = $(el);
+  node.textContent = text;
+  node.className = `msg ${kind}`;
+}
+
+$('signIn').onclick = async () => {
+  say('loginMsg', 'جاري الدخول...');
+  try {
+    await signInWithEmailAndPassword(auth, $('email').value.trim(), $('password').value);
+  } catch (err) {
+    say('loginMsg', `فشل الدخول: ${err.code || err.message}`, 'err');
+  }
+};
+
+$('signOut').onclick = () => signOut(auth);
+
+async function loadList() {
+  const rows = $('rows');
+  rows.innerHTML = '';
+  try {
+    const snap = await getDocs(collection(db, 'licenses'));
+    if (snap.empty) {
+      say('listMsg', 'لا توجد تراخيص بعد.', 'muted');
+      return;
+    }
+    say('listMsg', '');
+    snap.forEach((d) => {
+      const v = d.data();
+      const tr = document.createElement('tr');
+      tr.innerHTML = `<td dir="ltr"><code>${d.id}</code></td>
+        <td class="${v.status === 'revoked' ? 'err' : 'ok'}">${v.status === 'revoked' ? 'ملغي' : 'نشط'}</td>
+        <td>${planLabel[v.plan] || v.plan || 'دائم'}</td>
+        <td>${fmt(Number(v.expiresAt) || 0)}</td>
+        <td>${v.shopName || ''}</td>
+        <td></td>`;
+      const action = document.createElement('button');
+      action.className = 'ghost';
+      action.textContent = v.status === 'revoked' ? 'إعادة تفعيل' : 'إلغاء';
+      action.onclick = async () => {
+        const nextStatus = v.status === 'revoked' ? 'active' : 'revoked';
+        await setDoc(doc(db, 'licenses', d.id), { status: nextStatus, updatedAt: Date.now() }, { merge: true });
+        loadList();
+      };
+      tr.lastElementChild.appendChild(action);
+      rows.appendChild(tr);
+    });
+  } catch (err) {
+    say('listMsg', `تعذر قراءة القائمة: ${err.code || err.message}`, 'err');
+  }
+}
+
+$('reload').onclick = loadList;
+
+$('issue').onclick = async () => {
+  const code = $('deviceCode').value.trim().toUpperCase().replace(/\s+/g, '');
+  if (!/^[A-Z0-9]{4}-[A-Z0-9]{4}-[A-Z0-9]{4}-[A-Z0-9]{4}$/.test(code)) {
+    say('issueMsg', 'كود الجهاز غير صحيح — لازم يكون بالشكل XXXX-XXXX-XXXX-XXXX', 'err');
+    return;
+  }
+  const plan = $('plan').value;
+  const ms = planMs[plan];
+  const now = Date.now();
+  const payload = {
+    deviceCode: code,
+    status: 'active',
+    plan,
+    issuedAt: now,
+    expiresAt: ms === 0 ? 0 : now + ms,
+    shopName: $('shopName').value.trim(),
+    note: $('note').value.trim(),
+    issuedBy: auth.currentUser?.email || '',
+    updatedAt: now
+  };
+  try {
+    const existing = await getDoc(doc(db, 'licenses', code));
+    if (existing.exists()) payload.issuedAt = existing.data().issuedAt || now;
+    await setDoc(doc(db, 'licenses', code), payload, { merge: true });
+    say('issueMsg', `تم إصدار ترخيص ${planLabel[plan]} للجهاز ${code}.\nينتهي: ${fmt(payload.expiresAt)}`, 'ok');
+    loadList();
+  } catch (err) {
+    say('issueMsg', `فشل الإصدار: ${err.code || err.message}\nلو الرسالة permission-denied فالحساب ده مش مالك — ابعت الـ uid للمهندس.`, 'err');
+  }
+};
+
+onAuthStateChanged(auth, async (user) => {
+  if (!user) {
+    $('loginCard').style.display = '';
+    $('panelCard').style.display = 'none';
+    return;
+  }
+  $('loginCard').style.display = 'none';
+  $('panelCard').style.display = '';
+  $('who').textContent = user.email || user.uid;
+  const adminSnap = await getDoc(doc(db, 'admins', user.uid)).catch(() => null);
+  const isAdmin = Boolean(adminSnap && adminSnap.exists());
+  say('authState', isAdmin
+    ? 'الحساب ده مالك ومسموح له بإصدار التراخيص.'
+    : `الحساب ده مش مالك بعد. الـ uid بتاعه:\n${user.uid}\nابعت الـ uid للمهندس مرة واحدة ليضيفه كمالك.`,
+    isAdmin ? 'ok' : 'err');
+  if (isAdmin) loadList();
+});
+</script>
+</body>
+</html>

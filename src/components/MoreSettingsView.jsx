@@ -19,8 +19,8 @@ import {
   DEFAULT_DEVELOPER_NAME,
   DEFAULT_SUPPORT_DISPLAY,
   formatExpiryArabic,
-  getAdminConfig,
-  getOrCreateDeviceCode
+  getOrCreateDeviceCode,
+  getSupportConfig
 } from '../utils/licensing';
 
 const THEMES = [
@@ -43,7 +43,6 @@ export default function MoreSettingsView({
   onOpenConflicts,
   onOpenCloudLink,
   onRequestLogout,
-  onOpenAdmin,
   onExportBackup,
   onSelectBackupFile,
   onLockLicense,
@@ -191,7 +190,7 @@ export default function MoreSettingsView({
             className="btn btn-success"
             style={{ flex: 1 }}
             onClick={() => {
-              const wa = String(getAdminConfig().developerWhatsapp || '201002507970').replace(/[^\d]/g, '');
+              const wa = String(getSupportConfig().developerWhatsapp || '201002507970').replace(/[^\d]/g, '');
               const msg = encodeURIComponent(
                 `السلام عليكم، محتاج دعم فني لبرنامج البحر برو.\nالمحل: ${state.settings.shopName}\nكود الجهاز: ${getOrCreateDeviceCode()}`
               );
@@ -210,10 +209,10 @@ export default function MoreSettingsView({
         </div>
       </div>
 
-      {/* Activation & Developer Keygen */}
+      {/* Activation */}
       <div className="card" style={{ borderColor: 'var(--border-accent)' }}>
         <div className="card-header">
-          <span className="card-title"><Shield size={18} color="var(--primary)" /> التفعيل ولوحة المطور</span>
+          <span className="card-title"><Shield size={18} color="var(--primary)" /> التفعيل</span>
           <span className="pill-badge green">{formatExpiryArabic(licenseStatus?.license?.expiresAt)}</span>
         </div>
         <div className="stat-row">
@@ -223,11 +222,8 @@ export default function MoreSettingsView({
           </span>
         </div>
         <div style={{ display: 'flex', gap: 8, marginTop: 10, flexWrap: 'wrap' }}>
-          <button className="btn btn-primary" style={{ flex: 1 }} onClick={onOpenAdmin}>
-            <Shield size={15} /> فتح لوحة توليد الأكواد
-          </button>
-          <button className="btn btn-secondary" onClick={onLockLicense}>
-            <LogOut size={15} /> شاشة التفعيل
+          <button className="btn btn-secondary" style={{ flex: 1 }} onClick={onLockLicense}>
+            <LogOut size={15} /> فتح شاشة التفعيل
           </button>
         </div>
       </div>
