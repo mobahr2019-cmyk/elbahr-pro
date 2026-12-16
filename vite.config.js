@@ -14,6 +14,16 @@ function stampServiceWorker() {
       const buildId = Date.now().toString(36);
       const source = readFileSync(file, 'utf8');
       writeFileSync(file, source.replace('__BUILD_ID__', buildId));
+
+      // The running page carries the build it was served from, and build.json carries the
+      // build on the server. When the two differ, the page is old and reloads itself.
+      const htmlFile = resolve(process.cwd(), 'dist/index.html');
+      const html = readFileSync(htmlFile, 'utf8');
+      const tagged = html.includes('name="app-build"')
+        ? html
+        : html.replace('</head>', `  <meta name="app-build" content="${buildId}" />\n  </head>`);
+      writeFileSync(htmlFile, tagged);
+      writeFileSync(resolve(process.cwd(), 'dist/build.json'), JSON.stringify({ buildId, builtAt: new Date().toISOString() }));
       console.log(`service worker stamped with build ${buildId}`);
     }
   };

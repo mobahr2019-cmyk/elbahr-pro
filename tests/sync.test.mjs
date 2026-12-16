@@ -1035,5 +1035,58 @@ resetWorld();
   check('the owner can never be locked behind a PIN', ownerPinThrew === true);
 }
 
+// ---------------------------------------------------------------- scenario 22
+section('22. a repair only counts as profit after its parts');
+resetWorld();
+{
+  const { createRepair, deliverRepair, computeMonthlyReport, dayCloseReportText, closeCurrentDay, addTransaction } = await import('../src/data/accountingEngine.js');
+  let state = {
+    ...createInitialState(),
+    products: [{ id: 'pr1', name: 'شاشة', qty: 5, buyPrice: 3000, sellPrice: 6000, createdAt: new Date().toISOString() }]
+  };
+  state = createRepair(state, { customerPhone: '01000000000', device: 'Samsung', quotedPrice: 300, parts: [{ productId: 'pr1', qty: 1 }] });
+  state = deliverRepair(state, state.repairs[0].id, { vaultId: state.vaults[0].id });
+  const report = computeMonthlyReport(state, 'all');
+  check('the repair revenue stays gross', report.maintenanceTotal === 30000, String(report.maintenanceTotal));
+  check('the parts cost is reported next to it', report.maintenancePartsCost === 3000, String(report.maintenancePartsCost));
+  check('the repair margin is revenue minus parts', report.maintenanceProfit === 27000, String(report.maintenanceProfit));
+  check('the overall profit subtracts the parts', report.profit === 27000, String(report.profit));
+
+  state = addTransaction(state, { type: 'income', title: 'دخل', amount: 100, paymentMethod: 'cash' });
+  state = closeCurrentDay(state, '');
+  const paper = dayCloseReportText(state, state.batches[0]);
+  check('the day paper shows the parts cost', paper.includes('تكلفة قطع الغيار'), paper);
+}
+
+// ---------------------------------------------------------------- scenario 23
+section('23. zakat waits for the hawl');
+resetWorld();
+{
+  const { computeZakat, withHawlClock, HAWL_MS } = await import('../src/data/accountingEngine.js');
+  const rich = {
+    ...createInitialState(),
+    settings: { ...createInitialState().settings, goldPricePerGram: 4100 },
+    vaults: [{ id: 'v1', name: 'خزنة', type: 'cash', balance: 100000000, createdAt: new Date().toISOString() }]
+  };
+  const poor = { ...rich, vaults: [{ id: 'v1', name: 'خزنة', type: 'cash', balance: 1000, createdAt: new Date().toISOString() }] };
+
+  check('the base above the nisab is eligible', computeZakat(rich).eligible === true);
+  check('nothing is due the moment the wealth arrives', computeZakat(rich).zakatDue === 0);
+
+  const started = withHawlClock(rich);
+  check('the clock starts by itself when the base crosses the nisab', Number(started.settings.zakatHawlStart) > 0);
+  const again = withHawlClock(started);
+  check('the clock keeps its original start', again.settings.zakatHawlStart === started.settings.zakatHawlStart);
+  check('no zakat is due on the first day', computeZakat(started).hawlDueAt > Date.now() && computeZakat(started).zakatDue === 0);
+  check('the remaining days are shown', computeZakat(started).hawlDaysRemaining > 300, String(computeZakat(started).hawlDaysRemaining));
+
+  const aYearLater = { ...started, settings: { ...started.settings, zakatHawlStart: Date.now() - HAWL_MS - 1000 } };
+  check('after a lunar year the zakat falls due', computeZakat(aYearLater).hawlComplete === true);
+  check('the due amount is 2.5% of the base', computeZakat(aYearLater).zakatDue === Math.round(computeZakat(aYearLater).zakatBase * 0.025), String(computeZakat(aYearLater).zakatDue));
+
+  const dropped = withHawlClock({ ...started, vaults: poor.vaults });
+  check('the clock clears when the base drops below the nisab', dropped.settings.zakatHawlStart === 0);
+}
+
 console.log(`\n${failures === 0 ? 'ALL PASS' : `${failures} FAILING`}`);
 process.exitCode = failures === 0 ? 0 : 1;

@@ -31,7 +31,10 @@ const GRACE_MS = 7 * 24 * 60 * 60 * 1000;
 const GRACE_PERMANENT_MS = 30 * 24 * 60 * 60 * 1000;
 
 // How often the app re-asks the server in the background.
-export const LICENCE_RECHECK_MS = 30 * 60 * 1000;
+// How often a running device asks the server whether it is still licensed. A revoked
+// device keeps working until the next check, so this is the revocation window: five
+// minutes is short enough that a shopkeeper is not surprised hours later.
+export const LICENCE_RECHECK_MS = 5 * 60 * 1000;
 
 // A licence is only valid with an explicit plan, and with either an expiry date or a
 // plan that means permanent. A document that merely carries status: active grants
@@ -377,7 +380,7 @@ export function describeLicenceProblem(reason) {
     case 'invalid_licence':
       return 'بيانات الترخيص المسجل غير مكتملة (المدة أو تاريخ الانتهاء ناقص) — تواصل مع المطور.';
     case 'revoked':
-      return 'تم إلغاء ترخيص الجهاز ده. تواصل مع المطور.';
+      return 'تم إلغاء تفعيل الجهاز ده من المطور. البرنامج مش هيفتح تاني على الجهاز ده. ابعت كود الجهاز اللي تحت للدعم لو ده مش متوقع.';
     case 'expired':
       return 'انتهت مدة التفعيل — اطلب تجديد من المطور.';
     case 'needs_connection':

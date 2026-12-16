@@ -1015,6 +1015,10 @@ export function dayCloseReportText(state, batch) {
   out.push(`الداخل: ${paperMoney(batch.totalIncome, cur)}`);
   out.push(`الخارج: ${paperMoney(batch.totalExpense, cur)}`);
   out.push(`الصافي: ${paperMoney(batch.netProfit, cur)}`);
+  const partsOfDay = (state.transactions || [])
+    .filter((t) => t.batchId === batch.id && t.type === 'maintenance')
+    .reduce((sum, t) => sum + (Number(t.partsCost) || 0), 0);
+  if (partsOfDay > 0) out.push(`تكلفة قطع الغيار: ${paperMoney(partsOfDay, cur)}`);
   out.push(`الكاش في الخزنة: ${paperMoney(batch.cashSnapshot, cur)}`);
   out.push(`البنوك والمحافظ: ${paperMoney(batch.banksSnapshot, cur)}`);
   if (batch.damageCount) out.push(`تالف مسجل: ${batch.damageCount}`);
@@ -1293,6 +1297,22 @@ export function computeZakat(state) {
   };
 }
 
+// The hawl needs a date to run from. The shop does not enter one: the clock starts by
+// itself the day the zakat base first stands above the nisab, and clears if the base
+// falls back under it, so the year only counts while the wealth is really there.
+export function withHawlClock(state) {
+  if (!state || typeof state !== 'object') return state;
+  const current = Number(state.settings?.zakatHawlStart) || 0;
+  const eligible = computeZakat(state).eligible;
+  if (eligible && !current) {
+    return { ...state, settings: { ...state.settings, zakatHawlStart: Date.now() } };
+  }
+  if (!eligible && current) {
+    return { ...state, settings: { ...state.settings, zakatHawlStart: 0 } };
+  }
+  return state;
+}
+
 export function computeMonthlyReport(state, monthKey = 'all') {
   const txs = monthKey === 'all'
     ? state.transactions
@@ -1354,6 +1374,10 @@ export function computeMonthlyReport(state, monthKey = 'all') {
 
   const profitBreakdown = computeProfit(state, monthKey);
 
+  // A repair is only profit after the parts it ate. The revenue line stays gross; the
+  // cost side is reported next to it so the margin is visible.
+  const maintenancePartsCost = roundMoney(profitBreakdown.parts);
+
   return {
     income: roundMoney(income),
     expense: roundMoney(expense),
@@ -1362,6 +1386,8 @@ export function computeMonthlyReport(state, monthKey = 'all') {
     profitBreakdown,
     maintenanceTotal,
     maintenanceCount,
+    maintenancePartsCost,
+    maintenanceProfit: roundMoney(maintenanceTotal - maintenancePartsCost),
     goodsSales,
     goodsSalesProfit: goodsSales - goodsSalesCost,
     goodsPurchases,

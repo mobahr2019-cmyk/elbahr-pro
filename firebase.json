@@ -10,7 +10,7 @@
     ],
     "headers": [
       {
-        "source": "/@(index.html|sw.js|manifest.webmanifest)",
+        "source": "/@(index.html|sw.js|manifest.webmanifest|build.json)",
         "headers": [
           { "key": "Cache-Control", "value": "no-cache, no-store, must-revalidate" }
         ]

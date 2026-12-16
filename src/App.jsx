@@ -53,7 +53,8 @@ import {
   saveState,
   STORAGE_KEY,
   updateTransaction,
-  validateBackupPayload
+  validateBackupPayload,
+  withHawlClock
 } from './data/accountingEngine';
 import {
   clearStoredLicense,
@@ -166,8 +167,9 @@ export default function App() {
   }, [state.settings.theme]);
 
   // Re-evaluate the cached licence every 30s (so expiry lands without a reload), and
-  // ask the server again on load and then every LICENCE_RECHECK_MS, which is what
-  // makes a remote revocation or renewal take effect on a running device.
+  // ask the server again on load, on every return to the app, and every
+  // LICENCE_RECHECK_MS, which is what makes a remote revocation or renewal take effect
+  // on a running device without waiting for a reload.
   useEffect(() => {
     const id = setInterval(() => {
       const next = getStoredLicenseStatus();
@@ -181,16 +183,30 @@ export default function App() {
     let cancelled = false;
     const sync = async () => {
       const next = await refreshLicense();
-      if (!cancelled) setLicenseStatus(next);
+      if (cancelled) return;
+      setLicenseStatus((prev) => {
+        if (prev?.active && next && !next.active && next.reason === 'revoked') {
+          notify('تم إلغاء تفعيل الجهاز ده من المطور — البرنامج قفل. ابعت كود الجهاز للدعم لو ده مش متوقع.', 'error');
+        }
+        return next;
+      });
     };
     sync();
     const remote = setInterval(sync, LICENCE_RECHECK_MS);
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') sync();
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    window.addEventListener('focus', onVisible);
+    window.addEventListener('online', onVisible);
     return () => {
       cancelled = true;
       clearInterval(id);
       clearInterval(remote);
+      document.removeEventListener('visibilitychange', onVisible);
+      window.removeEventListener('focus', onVisible);
+      window.removeEventListener('online', onVisible);
     };
-    return () => clearInterval(id);
   }, []);
 
   // Keep the zakat hawl clock honest: start it the first day the shop is above the
@@ -369,7 +385,7 @@ export default function App() {
   // Commit state change synchronously + enqueue ONLY touched single records (NEVER writes whole shop!)
   const commitState = (updater, overrideUid = null) => {
     const prev = stateRef.current;
-    const nextRaw = typeof updater === 'function' ? updater(prev) : updater;
+    const nextRaw = withHawlClock(typeof updater === 'function' ? updater(prev) : updater);
     const { stampedNext, mutations } = extractRecordMutations(prev, nextRaw);
     const saved = saveState(stampedNext);
     setState(saved);
@@ -825,6 +841,12 @@ export default function App() {
     notify(`أهلاً ${employee.name} — ${roleLabel(resolveAccessRole(state, employee))}`, 'success');
   };
 
+  const ownerOnly = (what) => {
+    if (accessRole === 'owner') return true;
+    notify(`${what} من حق صاحب المحل بس`, 'error');
+    return false;
+  };
+
   const handleSwitchUser = () => {
     clearSessionUserId();
     setSessionUserIdState('');
@@ -913,6 +935,14 @@ export default function App() {
   useEffect(() => {
     if (sessionUser && activeEmployeeId !== sessionUser.id) setActiveEmployeeId(sessionUser.id);
   }, [sessionUser?.id]);
+
+  // A role can change under a running session; a screen the role cannot reach must not
+  // stay open behind it.
+  useEffect(() => {
+    if ((activeTab === 'reports' || activeTab === 'zakat') && !can(accessRole, 'view_reports')) {
+      setActiveTab('home');
+    }
+  }, [activeTab, accessRole]);
 
   const needsBackupReminder =
     hasShopData(state) &&
@@ -1408,6 +1438,10 @@ export default function App() {
             state={state}
             readOnly={!allow('manage_stock')}
             onSaveProduct={(prod) => {
+              if (!allow('manage_stock')) {
+                notify('مش من حقك تعدّل البضاعة — كلّم صاحب المحل', 'error');
+                return;
+              }
               commitState((p) => {
                 const exists = p.products.some((x) => x.id === prod.id);
                 return {
@@ -1417,14 +1451,26 @@ export default function App() {
               });
             }}
             onDeleteProduct={(id) => {
+              if (!allow('manage_stock')) {
+                notify('مش من حقك تحذف صنف — كلّم صاحب المحل', 'error');
+                return;
+              }
               commitState((p) => ({ ...p, products: p.products.filter((x) => x.id !== id) }));
               notify('تم حذف الصنف', 'success');
             }}
             onRecordDamage={(payload) => {
+              if (!allow('manage_stock')) {
+                notify('تسجيل التالف من حق صاحب المحل أو المشرف', 'error');
+                return;
+              }
               commitState((p) => recordDamage(p, payload));
               notify('تم تسجيل التالف وخصمه من المخزن بدون التأثير على الخزنة', 'success');
             }}
             onDeleteDamage={(id) => {
+              if (!allow('manage_stock')) {
+                notify('حذف التالف من حق صاحب المحل أو المشرف', 'error');
+                return;
+              }
               try {
                 commitState((p) => deleteDamage(p, id));
                 notify('تم التراجع عن التالف وإرجاع الكمية للمخزن', 'success');
@@ -1444,13 +1490,20 @@ export default function App() {
             state={state}
             activeEmployeeId={activeEmployeeId}
             onSelectActiveEmployee={(id) => {
-              setActiveEmployeeId(id);
               const emp = state.employees.find((e) => e.id === id);
-              notify(`تم تفعيل وردية الموظف: ${emp?.name || ''}`, 'success');
+              if (!emp) return;
+              const isSelf = sessionUser?.id === id;
+              if (!isSelf && !allow('manage_users')) {
+                notify('مش من حقك تفتح وردية حد تاني', 'error');
+                return;
+              }
+              setActiveEmployeeId(id);
+              notify(`تم تفعيل وردية الموظف: ${emp.name}`, 'success');
             }}
             onSaveParty={(party) => commitState((p) => ({ ...p, parties: [party, ...p.parties] }))}
             onSaveEmployee={(emp) => commitState((p) => ({ ...p, employees: [...p.employees, emp] }))}
             canManageUsers={allow('manage_users')}
+            canActivateOthers={allow('manage_users')}
             onSetUserAccess={handleSetUserAccess}
             currentUserId={sessionUser?.id || ''}
             onDeleteEmployee={(id) => {
@@ -1466,7 +1519,18 @@ export default function App() {
         )}
 
         {/* TAB: ZAKAT */}
-        {activeTab === 'zakat' && (
+        {activeTab === 'zakat' && !allow('view_reports') && (
+          <div className="card">
+            <div className="card-header">
+              <span className="card-title"><Lock size={17} color="var(--primary)" /> الشاشة دي لصاحب المحل</span>
+            </div>
+            <p className="text-muted" style={{ fontSize: '0.85rem' }}>
+              الزكاة والتقارير محتاجة صلاحية صاحب المحل أو المشرف. كلّم صاحب المحل لو محتاج تشوفها.
+            </p>
+            <button className="btn btn-secondary btn-block" onClick={() => setActiveTab('home')}>رجوع للرئيسية</button>
+          </div>
+        )}
+        {activeTab === 'zakat' && allow('view_reports') && (
           <ReportsZakatView
             state={state}
             mode="zakat"
@@ -1478,7 +1542,18 @@ export default function App() {
         )}
 
         {/* TAB: REPORTS & BATCHES */}
-        {activeTab === 'reports' && (
+        {activeTab === 'reports' && !allow('view_reports') && (
+          <div className="card">
+            <div className="card-header">
+              <span className="card-title"><Lock size={17} color="var(--primary)" /> الشاشة دي لصاحب المحل</span>
+            </div>
+            <p className="text-muted" style={{ fontSize: '0.85rem' }}>
+              التقارير وسجل التقفيلات محتاجة صلاحية صاحب المحل أو المشرف. كلّم صاحب المحل لو محتاج تشوفها.
+            </p>
+            <button className="btn btn-secondary btn-block" onClick={() => setActiveTab('home')}>رجوع للرئيسية</button>
+          </div>
+        )}
+        {activeTab === 'reports' && allow('view_reports') && (
           <ReportsZakatView
             state={state}
             mode="reports"
@@ -1492,6 +1567,8 @@ export default function App() {
           <MoreSettingsView
             state={state}
             currentUser={sessionUser}
+            isOwner={accessRole === 'owner'}
+            canBackup={allow('backup')}
             accessRole={accessRole}
             pinGateOn={pinGateOn}
             canManageSettings={allow('settings')}
@@ -1513,13 +1590,21 @@ export default function App() {
             onOpenConflicts={() => setShowConflictsModal(true)}
             onOpenCloudLink={() => setShowCloudAuthOverlay(true)}
             onRequestLogout={() => {
+              if (!ownerOnly('الخروج من الحساب')) return;
               setLogoutBackedUp(false);
               setLogoutForceConfirm(false);
               setLogoutModal(true);
             }}
-            onExportBackup={handleExportBackup}
-            onSelectBackupFile={handleSelectBackupFile}
+            onExportBackup={() => {
+              if (!ownerOnly('تصدير نسخة من بيانات المحل')) return;
+              handleExportBackup();
+            }}
+            onSelectBackupFile={(parsed) => {
+              if (!ownerOnly('استيراد نسخة')) return;
+              handleSelectBackupFile(parsed);
+            }}
             onLockLicense={() => {
+              if (!ownerOnly('شاشة التفعيل')) return;
               clearStoredLicense();
               setLicenseStatus(getStoredLicenseStatus());
             }}

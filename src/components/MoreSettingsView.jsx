@@ -53,6 +53,8 @@ export default function MoreSettingsView({
   accessRole = '',
   pinGateOn = false,
   canManageSettings = true,
+  isOwner = false,
+  canBackup = false,
   onSwitchUser
 }) {
   const [shopName, setShopName] = useState(state.settings.shopName || 'محلي');
@@ -186,18 +188,24 @@ export default function MoreSettingsView({
               <button className="btn btn-primary" style={{ flex: 1 }} onClick={onManualSyncNow}>
                 <RefreshCw size={15} /> مزامنة فورية الآن
               </button>
-              <button className="btn btn-secondary" style={{ flex: 1 }} onClick={onRequestLogout}>
-                <LogOut size={15} /> تبديل الحساب / خروج
-              </button>
+              {isOwner ? (
+                <button className="btn btn-secondary" style={{ flex: 1 }} onClick={onRequestLogout}>
+                  <LogOut size={15} /> تبديل الحساب / خروج
+                </button>
+              ) : null}
             </>
           ) : (
             <>
-              <button className="btn btn-primary" style={{ flex: 1 }} onClick={onOpenCloudLink}>
-                <Cloud size={15} /> تسجيل بحساب سحابي
-              </button>
-              <button className="btn btn-secondary" style={{ flex: 1 }} onClick={onRequestLogout}>
-                <LogOut size={15} /> خروج من الحساب
-              </button>
+              {isOwner ? (
+                <>
+                  <button className="btn btn-primary" style={{ flex: 1 }} onClick={onOpenCloudLink}>
+                    <Cloud size={15} /> تسجيل بحساب سحابي
+                  </button>
+                  <button className="btn btn-secondary" style={{ flex: 1 }} onClick={onRequestLogout}>
+                    <LogOut size={15} /> خروج من الحساب
+                  </button>
+                </>
+              ) : null}
             </>
           )}
         </div>
@@ -236,7 +244,8 @@ export default function MoreSettingsView({
         </div>
       </div>
 
-      {/* Activation */}
+      {/* Activation — the licence is the owner's business */}
+      {isOwner ? (
       <div className="card" style={{ borderColor: 'var(--border-accent)' }}>
         <div className="card-header">
           <span className="card-title"><Shield size={18} color="var(--primary)" /> التفعيل</span>
@@ -254,6 +263,7 @@ export default function MoreSettingsView({
           </button>
         </div>
       </div>
+      ) : null}
 
       {/* Themes */}
       <div className="card">
@@ -300,6 +310,7 @@ export default function MoreSettingsView({
       ) : null}
 
       {/* Backup */}
+      {canBackup ? (
       <div className="card">
         <div className="card-header">
           <span className="card-title">النسخ الاحتياطي للبيانات</span>
@@ -323,6 +334,7 @@ export default function MoreSettingsView({
           </label>
         </div>
       </div>
+      ) : null}
     </div>
   );
 }

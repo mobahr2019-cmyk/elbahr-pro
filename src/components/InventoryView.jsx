@@ -115,10 +115,12 @@ export default function InventoryView({
   return (
     <div>
       <div className="kpi-grid">
-        <div className="kpi-card">
-          <span className="kpi-label">قيمة البضاعة (شراء)</span>
-          <span className="kpi-val text-gold">{formatMoney(totalBuyVal, cur, hide)}</span>
-        </div>
+        {readOnly ? null : (
+          <div className="kpi-card">
+            <span className="kpi-label">قيمة البضاعة (شراء)</span>
+            <span className="kpi-val text-gold">{formatMoney(totalBuyVal, cur, hide)}</span>
+          </div>
+        )}
         <div className="kpi-card">
           <span className="kpi-label">قيمة البضاعة (بيع)</span>
           <span className="kpi-val text-green">{formatMoney(totalSellVal, cur, hide)}</span>
@@ -151,9 +153,11 @@ export default function InventoryView({
             <button className="action-btn" onClick={onOpenPos}>
               <ShoppingCart size={15} color="var(--green)" /> بيع (خارج)
             </button>
-            <button className="action-btn" onClick={onOpenPurchase}>
-              <PackagePlus size={15} color="var(--cyan)" /> شراء (داخل)
-            </button>
+            {!readOnly && (
+              <button className="action-btn" onClick={onOpenPurchase}>
+                <PackagePlus size={15} color="var(--cyan)" /> شراء (داخل)
+              </button>
+            )}
           </div>
 
           {showAdd && (
@@ -225,16 +229,19 @@ export default function InventoryView({
                       </span>
                     </div>
                     <div className="tx-sub">
-                      <span>شراء: {formatMoney(p.buyPrice, cur, hide)}</span>
-                      <span>• بيع: {formatMoney(p.sellPrice, cur, hide)}</span>
-                      <span>• مشتراة: {p.totalBought || 0}</span>
+                      {readOnly ? null : <span>شراء: {formatMoney(p.buyPrice, cur, hide)} • </span>}
+                      <span>بيع: {formatMoney(p.sellPrice, cur, hide)}</span>
                       <span>• مباعة: {p.totalSold || 0}</span>
                     </div>
                   </div>
                   <div className="tx-right">
-                    <span className="tx-amount text-gold">{formatMoney(p.qty * p.buyPrice, cur, hide)}</span>
+                    {readOnly ? null : (
+                      <span className="tx-amount text-gold">{formatMoney(p.qty * p.buyPrice, cur, hide)}</span>
+                    )}
                     <div className="tx-actions">
-                      <button className="mini-btn" onClick={() => openEdit(p)}><Edit3 size={12} /> تعديل</button>
+                      {readOnly ? null : (
+                        <button className="mini-btn" onClick={() => openEdit(p)}><Edit3 size={12} /> تعديل</button>
+                      )}
                       {!readOnly && (
                         <button className="mini-btn danger" onClick={() => onDeleteProduct(p.id)}><Trash2 size={12} /></button>
                       )}

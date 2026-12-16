@@ -172,6 +172,14 @@ export default function ReportsZakatView({
               <strong className="text-gold">{formatMoney(report.maintenanceTotal, cur, hide)}</strong>
             </div>
             <div className="stat-row">
+              <span className="text-muted">تكلفة قطع الغيار المستخدمة في الصيانة</span>
+              <strong className="text-red">{formatMoney(report.maintenancePartsCost, cur, hide)}</strong>
+            </div>
+            <div className="stat-row">
+              <span className="text-muted">ربح الصيانة بعد قطع الغيار</span>
+              <strong className="text-green">{formatMoney(report.maintenanceProfit, cur, hide)}</strong>
+            </div>
+            <div className="stat-row">
               <span className="text-muted">مبيعات البضاعة والاكسسوار</span>
               <strong className="text-green">{formatMoney(report.goodsSales, cur, hide)}</strong>
             </div>

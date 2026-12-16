@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Users, UserCheck, Plus, ArrowDownLeft, ArrowUpRight, Trash2, CheckCircle2 } from 'lucide-react';
 import { formatMoney, resolveAccessRole, roleLabel, uid, USER_ROLES } from '../data/accountingEngine';
+import { verifyPin } from '../utils/users';
 
 export default function PartiesView({
   state,
@@ -14,7 +15,8 @@ export default function PartiesView({
   onNotify,
   canManageUsers = false,
   onSetUserAccess,
-  currentUserId = ''
+  currentUserId = '',
+  canActivateOthers = false
 }) {
   const hide = state.settings.hideAmounts;
   const cur = state.settings.currency;
@@ -38,6 +40,39 @@ export default function PartiesView({
   // Which user's access is being edited, and the PIN being typed for him
   const [pinFor, setPinFor] = useState('');
   const [pinValue, setPinValue] = useState('');
+  // Taking over someone else's shift needs that person's own PIN.
+  const [shiftFor, setShiftFor] = useState('');
+  const [shiftPin, setShiftPin] = useState('');
+  const [shiftError, setShiftError] = useState('');
+
+  const startShiftFor = (emp) => {
+    setShiftError('');
+    setShiftPin('');
+    if (emp.id === currentUserId) return;
+    if (!canActivateOthers) {
+      setShiftError('مش من حقك تفتح وردية لحد تاني — الوردية بتاعتك بس');
+      setShiftFor(emp.id);
+      return;
+    }
+    setShiftFor(emp.id);
+  };
+
+  const confirmShift = async (emp) => {
+    setShiftError('');
+    if (emp.pinHash) {
+      const ok = await verifyPin(shiftPin, emp);
+      if (!ok) {
+        setShiftError('الرقم السري غلط');
+        return;
+      }
+    } else if (!canManageUsers) {
+      setShiftError('الموظف ده ملوش رقم سري — صاحب المحل لازم يحدده الأول');
+      return;
+    }
+    setShiftFor('');
+    setShiftPin('');
+    onSelectActiveEmployee?.(emp.id);
+  };
 
   const customers = state.parties.filter((p) => p.role === 'customer');
   const suppliers = state.parties.filter((p) => p.role === 'supplier');
@@ -267,7 +302,7 @@ export default function PartiesView({
                 </div>
                 <div className="tx-actions">
                   {!isCurrent && (
-                    <button className="mini-btn" onClick={() => onSelectActiveEmployee(emp.id)}>
+                    <button className="mini-btn" onClick={() => startShiftFor(emp)}>
                       <CheckCircle2 size={13} color="var(--green)" /> تفعيل الوردية
                     </button>
                   )}
@@ -277,6 +312,29 @@ export default function PartiesView({
                     </button>
                   )}
                 </div>
+                {shiftFor === emp.id && !isCurrent ? (
+                  <div style={{ width: '100%', marginTop: 8 }}>
+                    <div className="tx-sub" style={{ marginBottom: 4 }}>
+                      لفتح وردية {emp.name} اكتب رقمه السري هو.
+                    </div>
+                    <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                      <input
+                        className="form-input"
+                        style={{ maxWidth: 120 }}
+                        type="password"
+                        inputMode="numeric"
+                        placeholder="••••"
+                        value={shiftPin}
+                        onChange={(e) => setShiftPin(e.target.value)}
+                      />
+                      <button className="mini-btn" onClick={() => confirmShift(emp)}>تأكيد</button>
+                      <button className="mini-btn" onClick={() => { setShiftFor(''); setShiftPin(''); setShiftError(''); }}>
+                        إلغاء
+                      </button>
+                    </div>
+                    {shiftError ? <p className="text-red" style={{ fontSize: '0.78rem', margin: '4px 0 0' }}>{shiftError}</p> : null}
+                  </div>
+                ) : null}
                 <div style={{ width: '100%', marginTop: 8 }}>
                   <div className="tx-sub" style={{ marginBottom: 6 }}>
                     الصلاحية: {roleLabel(resolveAccessRole(state, emp))}
