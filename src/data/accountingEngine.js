@@ -76,7 +76,9 @@ export function convertCollectionMoney(collection, records, direction) {
       next.items = next.items.map((item) => ({
         ...item,
         buyPrice: 'buyPrice' in item ? convertMoney(item.buyPrice, direction) : item.buyPrice,
-        sellPrice: 'sellPrice' in item ? convertMoney(item.sellPrice, direction) : item.sellPrice
+        sellPrice: 'sellPrice' in item ? convertMoney(item.sellPrice, direction) : item.sellPrice,
+        unitPrice: 'unitPrice' in item ? convertMoney(item.unitPrice, direction) : item.unitPrice,
+        lineTotal: 'lineTotal' in item ? convertMoney(item.lineTotal, direction) : item.lineTotal
       }));
     }
     return next;
@@ -105,6 +107,63 @@ export function migrateStateToPiastres(state) {
   next.moneyUnit = MONEY_UNIT;
   next.moneyMigratedAt = Date.now();
   return { state: next, migrated: true };
+}
+
+// Line prices on old movements were left in pounds when the shop moved to piastres, so
+// a stored invoice line read 100x small. This converts them once, keeps its own backup,
+// and is reversible the same way the piastres move is.
+const ITEM_UNIT_BACKUP_KEY = 'hesabati_pre_item_unit_backup_v1';
+
+function convertItemUnits(items, direction) {
+  return (items || []).map((item) => ({
+    ...item,
+    unitPrice: 'unitPrice' in item ? convertMoney(item.unitPrice, direction) : item.unitPrice,
+    lineTotal: 'lineTotal' in item ? convertMoney(item.lineTotal, direction) : item.lineTotal
+  }));
+}
+
+export function backupBeforeItemUnitMigration(state) {
+  try {
+    localStorage.setItem(ITEM_UNIT_BACKUP_KEY, JSON.stringify({ at: Date.now(), state }));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function readPreItemUnitBackup() {
+  try {
+    const raw = localStorage.getItem(ITEM_UNIT_BACKUP_KEY);
+    return raw ? JSON.parse(raw) : null;
+  } catch {
+    return null;
+  }
+}
+
+export function migrateItemUnits(state) {
+  if (!state || typeof state !== 'object') return { state, migrated: false };
+  if (state.itemsMoneyMigratedAt) return { state, migrated: false };
+  const txs = Array.isArray(state.transactions) ? state.transactions : [];
+  const hasLines = txs.some((t) => Array.isArray(t.items) && t.items.length > 0);
+  if (!hasLines) return { state: { ...state, itemsMoneyMigratedAt: Date.now() }, migrated: false };
+  const next = {
+    ...state,
+    transactions: txs.map((t) => (Array.isArray(t.items) && t.items.length ? { ...t, items: convertItemUnits(t.items, 'toMinor') } : t)),
+    itemsMoneyMigratedAt: Date.now()
+  };
+  return { state: next, migrated: true };
+}
+
+export function revertItemUnitMigration(state) {
+  if (!state || !state.itemsMoneyMigratedAt) return { state, reverted: false };
+  const next = {
+    ...state,
+    transactions: (state.transactions || []).map((t) =>
+      Array.isArray(t.items) && t.items.length ? { ...t, items: convertItemUnits(t.items, 'fromMinor') } : t
+    )
+  };
+  delete next.itemsMoneyMigratedAt;
+  return { state: next, reverted: true };
 }
 
 // Undo, for the case where the migration is wrong: the backup is written before the
@@ -200,12 +259,23 @@ export function loadState() {
       repairs: Array.isArray(parsed.repairs) ? parsed.repairs : [],
       moneyUnit: parsed.moneyUnit
     };
+    const wasPiastres = loaded.moneyUnit === MONEY_UNIT;
     const { state: migrated, migrated: didMigrate } = migrateStateToPiastres(loaded);
     if (didMigrate) {
       backupBeforeMoneyMigration(loaded);
       try { localStorage.setItem(STORAGE_KEY, JSON.stringify(migrated)); } catch { /* keep going */ }
     }
-    return migrated;
+    if (wasPiastres) {
+      const itemResult = migrateItemUnits(migrated);
+      if (itemResult.migrated) {
+        backupBeforeItemUnitMigration(migrated);
+        try { localStorage.setItem(STORAGE_KEY, JSON.stringify(itemResult.state)); } catch { /* keep going */ }
+        return itemResult.state;
+      }
+      return itemResult.state;
+    }
+    // A shop converted just now had its line prices converted with everything else.
+    return { ...migrated, itemsMoneyMigratedAt: Date.now() };
   } catch {
     return createInitialState();
   }
@@ -513,7 +583,9 @@ export function addTransaction(state, payload) {
       ? payload.items.map((item) => ({
           ...item,
           buyPrice: toMinor(item.buyPrice),
-          sellPrice: toMinor(item.sellPrice)
+          sellPrice: toMinor(item.sellPrice),
+          unitPrice: toMinor(item.unitPrice),
+          lineTotal: toMinor(item.lineTotal)
         }))
       : [],
     notes: (payload.notes || '').trim()
@@ -867,6 +939,96 @@ export function closeCurrentDay(state, note = '') {
     damages: state.damages.map((d) => (d.batchId ? d : { ...d, batchId })),
     batches: [batch, ...(state.batches || [])]
   };
+}
+
+// --- Receipts and the day-close paper -------------------------------------
+// A receipt takes a serial number from the shop's own movements, so the paper in the
+// customer's hand can always be traced back to one movement and never repeats a number.
+export function nextReceiptNumber(state) {
+  const highest = (state.transactions || []).reduce((max, t) => Math.max(max, Number(t.receiptNumber) || 0), 0);
+  return highest + 1;
+}
+
+// Issuing a receipt changes no money and no balance. Issuing it twice returns the same
+// number, so a customer cannot end up holding two receipts for one sale.
+export function issueReceipt(state, txId) {
+  const tx = (state.transactions || []).find((t) => t.id === txId);
+  if (!tx) throw new Error('الحركة غير موجودة');
+  if (tx.receiptNumber) return state;
+  const now = new Date().toISOString();
+  const number = nextReceiptNumber(state);
+  return {
+    ...state,
+    transactions: state.transactions.map((t) =>
+      t.id === txId
+        ? { ...t, receiptNumber: number, receiptIssuedAt: now, receiptShopName: state.settings?.shopName || '' }
+        : t
+    )
+  };
+}
+
+function paperMoney(value, currency) {
+  const num = fromMinor(value);
+  return `${num.toLocaleString('en-US', { maximumFractionDigits: 2 })} ${currency}`;
+}
+
+// The words that go to the customer on WhatsApp, or on paper. Only what the customer
+// paid is on it; what the shop paid for the parts is nobody else's business.
+export function receiptText(state, tx) {
+  const cur = state.settings?.currency || 'ج.م';
+  const out = [];
+  const shop = (tx.receiptShopName || state.settings?.shopName || '').trim();
+  if (shop) out.push(shop);
+  out.push(`إيصال رقم ${tx.receiptNumber || '—'}`);
+  out.push(`التاريخ: ${tx.dateKey}`);
+  if (tx.partyName) out.push(`العميل: ${tx.partyName}`);
+  if (tx.type === 'maintenance') {
+    const device = [tx.brand, tx.deviceModel].filter(Boolean).join(' ');
+    if (device) out.push(`الجهاز: ${device}`);
+    if (tx.fault) out.push(`العيب: ${tx.fault}`);
+  }
+  const items = Array.isArray(tx.items) ? tx.items : [];
+  if (items.length) {
+    out.push('— الأصناف —');
+    for (const item of items) {
+      const qty = Number(item.qty) || 0;
+      const line = Number(item.lineTotal) || (Number(item.unitPrice) || 0) * qty;
+      out.push(`${item.name} ×${qty} — ${paperMoney(line, cur)}`);
+    }
+  }
+  out.push(`الإجمالي: ${paperMoney(tx.amount, cur)}`);
+  out.push(tx.paymentMethod === 'credit' ? 'على الحساب (آجل)' : 'مدفوع');
+  out.push('شكراً لتعاملكم معنا');
+  return out.filter(Boolean).join('\n');
+}
+
+// The paper Mo keeps for himself when he closes the day: what came in, what went out,
+// and what the vaults held at that moment.
+export function dayCloseReportText(state, batch) {
+  const cur = state.settings?.currency || 'ج.م';
+  const out = [];
+  const shop = (state.settings?.shopName || '').trim();
+  if (shop) out.push(shop);
+  out.push(`تقرير تقفيل اليوم — دفعة رقم ${batch.number}`);
+  out.push(`التاريخ: ${batch.dateKey}`);
+  out.push(`عدد الحركات: ${batch.txCount}`);
+  out.push(`الداخل: ${paperMoney(batch.totalIncome, cur)}`);
+  out.push(`الخارج: ${paperMoney(batch.totalExpense, cur)}`);
+  out.push(`الصافي: ${paperMoney(batch.netProfit, cur)}`);
+  out.push(`الكاش في الخزنة: ${paperMoney(batch.cashSnapshot, cur)}`);
+  out.push(`البنوك والمحافظ: ${paperMoney(batch.banksSnapshot, cur)}`);
+  if (batch.damageCount) out.push(`تالف مسجل: ${batch.damageCount}`);
+  if (batch.note) out.push(`ملاحظة: ${batch.note}`);
+
+  const txs = (state.transactions || []).filter((t) => t.batchId === batch.id);
+  if (txs.length) {
+    out.push('— الحركات —');
+    for (const tx of txs) {
+      const sign = isIncomeType(tx.type) ? '+' : isExpenseType(tx.type) ? '-' : '';
+      out.push(`${sign}${paperMoney(tx.amount, cur)} · ${tx.title}${tx.partyName ? ` · ${tx.partyName}` : ''}`);
+    }
+  }
+  return out.join('\n');
 }
 
 export function isIncomeType(type) {

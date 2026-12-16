@@ -26,6 +26,7 @@ import {
   AlertTriangle,
   MessageCircle,
   Download,
+  ReceiptText,
   X
 } from 'lucide-react';
 import {
@@ -42,6 +43,7 @@ import {
   getTypeMeta,
   hasShopData,
   loadState,
+  issueReceipt,
   recordDamage,
   saveState,
   STORAGE_KEY,
@@ -80,6 +82,7 @@ import {
 import ActivationScreen from './components/ActivationScreen';
 import CreateAccountScreen from './components/CreateAccountScreen';
 import TransactionModal from './components/TransactionModal';
+import { ReceiptSheet, DayCloseSheet } from './components/PaperView';
 import VaultsView from './components/VaultsView';
 import InventoryView from './components/InventoryView';
 import RepairDeskView from './components/RepairDeskView';
@@ -120,6 +123,8 @@ export default function App() {
   const [typeFilter, setTypeFilter] = useState('all'); // 'all' | 'in' | 'out' | 'maintenance' | 'accessory' | 'expense'
   const [selectedMonth, setSelectedMonth] = useState('all');
   const [txModal, setTxModal] = useState(null); // null | { mode, editTx? }
+  const [receiptTxId, setReceiptTxId] = useState(null);
+  const [dayReportBatchId, setDayReportBatchId] = useState(null);
   const [editingGoal, setEditingGoal] = useState(false);
   const [goalDraft, setGoalDraft] = useState('');
 
@@ -838,8 +843,23 @@ export default function App() {
 
   const handleCloseDay = () => {
     try {
-      commitState((prev) => closeCurrentDay(prev));
+      const next = closeCurrentDay(stateRef.current);
+      commitState(next);
+      setDayReportBatchId(next.batches[0]?.id || null);
       notify('تم تقفيل اليوم وحماية الحركات بنجاح', 'success');
+    } catch (err) {
+      notify(err.message, 'error');
+    }
+  };
+
+  const handleOpenReceipt = (txId) => {
+    setReceiptTxId(txId);
+  };
+
+  const handleIssueReceipt = (tx) => {
+    try {
+      commitState((prev) => issueReceipt(prev, tx.id));
+      notify(`تم إصدار إيصال رقم ${tx.receiptNumber || ''}`.trim(), 'success');
     } catch (err) {
       notify(err.message, 'error');
     }
@@ -1251,6 +1271,7 @@ export default function App() {
                           {tx.brand && <span>• {tx.brand} {tx.deviceModel}</span>}
                           {vaultName && tx.paymentMethod === 'cash' && <span>• {vaultName}</span>}
                           {tx.employeeName && <span>• الموظف: {tx.employeeName}</span>}
+                          {tx.receiptNumber ? <span>• إيصال #{tx.receiptNumber}</span> : null}
                         </div>
                       </div>
 
@@ -1258,8 +1279,12 @@ export default function App() {
                         <span className={`tx-amount text-${meta.color}`}>
                           {meta.sign} {formatMoney(tx.amount, cur, hide)}
                         </span>
-                        {!isLocked && (
-                          <div className="tx-actions">
+                        <div className="tx-actions">
+                          <button className="mini-btn" onClick={() => handleOpenReceipt(tx.id)}>
+                            <ReceiptText size={12} /> إيصال
+                          </button>
+                          {!isLocked && (
+                            <>
                             {['income', 'expense', 'maintenance', 'accessory', 'purchase'].includes(tx.type) && (
                               <button className="mini-btn" onClick={() => setTxModal({ mode: tx.type, editTx: tx })}>
                                 <Edit3 size={12} /> تعديل
@@ -1268,8 +1293,9 @@ export default function App() {
                             <button className="mini-btn danger" onClick={() => handleDeleteTx(tx.id)}>
                               <Trash2 size={12} />
                             </button>
-                          </div>
-                        )}
+                            </>
+                          )}
+                        </div>
                       </div>
                     </div>
                   );
@@ -1378,7 +1404,12 @@ export default function App() {
 
         {/* TAB: REPORTS & BATCHES */}
         {activeTab === 'reports' && (
-          <ReportsZakatView state={state} mode="reports" onCloseDay={handleCloseDay} />
+          <ReportsZakatView
+            state={state}
+            mode="reports"
+            onCloseDay={handleCloseDay}
+            onOpenBatchReport={(batch) => setDayReportBatchId(batch.id)}
+          />
         )}
 
         {/* TAB: MORE & SETTINGS */}
@@ -1450,6 +1481,23 @@ export default function App() {
           activeEmployeeId={activeEmployeeId}
           onSave={handleSaveTx}
           onClose={() => setTxModal(null)}
+        />
+      )}
+
+      {receiptTxId && state.transactions.some((t) => t.id === receiptTxId) && (
+        <ReceiptSheet
+          state={state}
+          tx={state.transactions.find((t) => t.id === receiptTxId)}
+          onClose={() => setReceiptTxId(null)}
+          onIssue={handleIssueReceipt}
+        />
+      )}
+
+      {dayReportBatchId && state.batches.some((b) => b.id === dayReportBatchId) && (
+        <DayCloseSheet
+          state={state}
+          batch={state.batches.find((b) => b.id === dayReportBatchId)}
+          onClose={() => setDayReportBatchId(null)}
         />
       )}
 

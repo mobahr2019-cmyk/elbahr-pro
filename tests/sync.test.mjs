@@ -898,5 +898,87 @@ resetWorld();
   check('cancelling by status returns the parts too', state.products[0].qty === 5, String(state.products[0].qty));
 }
 
+// ---------------------------------------------------------------- scenario 19
+section('19. receipts take one serial number each and never repeat it');
+resetWorld();
+{
+  const { addTransaction, issueReceipt, receiptText, nextReceiptNumber } = await import('../src/data/accountingEngine.js');
+  let state = {
+    ...createInitialState(),
+    products: [{ id: 'pr1', name: 'شاحن', qty: 10, buyPrice: 210, sellPrice: 350, createdAt: new Date().toISOString() }]
+  };
+
+  state = addTransaction(state, {
+    type: 'accessory', title: 'شاحن', amount: 350, paymentMethod: 'cash',
+    items: [{ productId: 'pr1', name: 'شاحن', qty: 1, unitPrice: 350, buyPrice: 210, lineTotal: 350 }]
+  });
+  const firstSale = state.transactions[0];
+  check('a sale stores its line prices in piastres', firstSale.items[0].unitPrice === 35000 && firstSale.items[0].lineTotal === 35000, `${firstSale.items[0].unitPrice}/${firstSale.items[0].lineTotal}`);
+
+  state = issueReceipt(state, firstSale.id);
+  const stamped = state.transactions.find((t) => t.id === firstSale.id);
+  check('the first receipt is number one', stamped.receiptNumber === 1, String(stamped.receiptNumber));
+  check('the receipt records when it was issued', Boolean(stamped.receiptIssuedAt));
+
+  const again = issueReceipt(state, firstSale.id);
+  check('issuing the same receipt twice keeps the same number', again.transactions.find((t) => t.id === firstSale.id).receiptNumber === 1);
+  check('the second issue changes nothing', again === state || again.transactions.length === state.transactions.length);
+
+  state = addTransaction(state, { type: 'maintenance', title: 'صيانة شاشة', amount: 300, partsCost: 120, paymentMethod: 'cash' });
+  const repairTx = state.transactions[0];
+  state = issueReceipt(state, repairTx.id);
+  check('the next receipt takes the next number', state.transactions.find((t) => t.id === repairTx.id).receiptNumber === 2);
+  check('receipt numbers do not repeat', nextReceiptNumber(state) === 3, String(nextReceiptNumber(state)));
+
+  const text = receiptText(state, state.transactions.find((t) => t.id === firstSale.id));
+  check('the receipt text carries its number', text.includes('إيصال رقم 1'), text.split('\n').slice(0, 3).join(' | '));
+  check('the receipt text shows pounds, not piastres', text.includes('350') && !text.includes('35000'), text);
+  const repairText = receiptText(state, state.transactions.find((t) => t.id === repairTx.id));
+  check('the customer receipt does not show what the parts cost the shop', repairText.includes('120') === false, repairText);
+}
+
+// ---------------------------------------------------------------- scenario 20
+section('20. old line prices are converted once, and the day report adds up');
+resetWorld();
+{
+  const {
+    addTransaction, closeCurrentDay, dayCloseReportText, migrateItemUnits, revertItemUnitMigration,
+    convertCollectionMoney, MONEY_UNIT
+  } = await import('../src/data/accountingEngine.js');
+
+  const legacy = { items: [{ name: 'شاحن', qty: 1, unitPrice: 350, lineTotal: 350, buyPrice: 210 }] };
+  const converted = convertCollectionMoney('transactions', [legacy], 'toMinor')[0];
+  check('an old invoice line is converted on the way in', converted.items[0].unitPrice === 35000 && converted.items[0].buyPrice === 21000, JSON.stringify(converted.items[0]));
+
+  const poundShop = {
+    ...createInitialState(),
+    moneyUnit: MONEY_UNIT,
+    transactions: [{ id: 'tx1', type: 'accessory', amount: 35000, items: [{ name: 'شاحن', qty: 1, unitPrice: 350, lineTotal: 350 }] }]
+  };
+  const once = migrateItemUnits(poundShop);
+  check('the leftover pound line prices are converted', once.migrated === true && once.state.transactions[0].items[0].unitPrice === 35000, String(once.state.transactions[0].items[0].unitPrice));
+  const twice = migrateItemUnits(once.state);
+  check('the line conversion never runs twice', twice.migrated === false && twice.state.transactions[0].items[0].unitPrice === 35000, String(twice.state.transactions[0].items[0].unitPrice));
+  const reverted = revertItemUnitMigration(once.state);
+  check('the line conversion is reversible', reverted.reverted === true && reverted.state.transactions[0].items[0].unitPrice === 350, String(reverted.state.transactions[0].items[0].unitPrice));
+
+  let shop = {
+    ...createInitialState(),
+    products: [{ id: 'pr1', name: 'شاحن', qty: 10, buyPrice: 210, sellPrice: 350, createdAt: new Date().toISOString() }]
+  };
+  shop = addTransaction(shop, { type: 'accessory', title: 'شاحن', amount: 350, paymentMethod: 'cash', items: [{ productId: 'pr1', name: 'شاحن', qty: 1, unitPrice: 350, buyPrice: 210, lineTotal: 350 }] });
+  shop = addTransaction(shop, { type: 'expense', title: 'كهرباء', amount: 100, paymentMethod: 'cash' });
+  shop = closeCurrentDay(shop, 'يوم تجريبي');
+  const batch = shop.batches[0];
+  check('closing the day books income and expense', batch.totalIncome === 35000 && batch.totalExpense === 10000, `${batch.totalIncome}/${batch.totalExpense}`);
+  check('the batch is numbered from one', batch.number === 1, String(batch.number));
+
+  const report = dayCloseReportText(shop, batch);
+  check('the day report names its batch and date', report.includes('دفعة رقم 1') && report.includes(batch.dateKey), report.split('\n').slice(0, 3).join(' | '));
+  check('the day report shows pounds', report.includes('350') && !report.includes('35000'), report);
+  check('the day report lists the movements', report.includes('كهرباء') && report.includes('شاحن'), report);
+  check('the day report carries the cash snapshot', report.includes('الكاش في الخزنة'), report);
+}
+
 console.log(`\n${failures === 0 ? 'ALL PASS' : `${failures} FAILING`}`);
 process.exitCode = failures === 0 ? 0 : 1;

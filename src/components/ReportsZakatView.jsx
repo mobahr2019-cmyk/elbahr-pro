@@ -239,7 +239,12 @@ export default function ReportsZakatView({
             <div className="card" style={{ borderColor: 'var(--border-accent)' }}>
               <div className="card-header">
                 <span className="card-title">دفعة تقفيل #{selectedBatch.number} ({selectedBatch.dateKey})</span>
-                <button className="mini-btn" onClick={() => setSelectedBatchId(null)}>إغلاق</button>
+                <div style={{ display: 'flex', gap: 6 }}>
+                  {onOpenBatchReport ? (
+                    <button className="mini-btn" onClick={() => onOpenBatchReport(selectedBatch)}>تقرير / طباعة</button>
+                  ) : null}
+                  <button className="mini-btn" onClick={() => setSelectedBatchId(null)}>إغلاق</button>
+                </div>
               </div>
               <div className="pill-badge gold" style={{ marginBottom: 10 }}>
                 <Lock size={12} /> محفوظة ومحمية من التعديل أو الحذف

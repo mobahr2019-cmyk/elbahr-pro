@@ -1,6 +1,6 @@
 import React, { useState, useMemo } from 'react';
 import { X, Plus, Trash2, ArrowDownLeft, ArrowUpRight } from 'lucide-react';
-import { formatMoney, todayDateKey } from '../data/accountingEngine';
+import { formatMoney, fromMinor, todayDateKey } from '../data/accountingEngine';
 
 export default function TransactionModal({
   mode, // 'income' | 'expense' | 'maintenance' | 'accessory' | 'purchase'
@@ -13,7 +13,8 @@ export default function TransactionModal({
   const initialType = editTx ? editTx.type : (mode || 'income');
   const [type, setType] = useState(initialType);
   const [title, setTitle] = useState(editTx?.title || '');
-  const [amount, setAmount] = useState(editTx ? String(editTx.amount) : '');
+  // Stored money is piastres; every field the shop types or reads is pounds.
+  const [amount, setAmount] = useState(editTx ? String(fromMinor(editTx.amount)) : '');
   const [paymentMethod, setPaymentMethod] = useState(editTx?.paymentMethod || 'cash');
   const [vaultId, setVaultId] = useState(editTx?.vaultId || state.vaults[0]?.id || '');
   const [partyId, setPartyId] = useState(editTx?.partyId || '');
@@ -21,7 +22,7 @@ export default function TransactionModal({
   const [brand, setBrand] = useState(editTx?.brand || '');
   const [deviceModel, setDeviceModel] = useState(editTx?.deviceModel || '');
   const [fault, setFault] = useState(editTx?.fault || '');
-  const [partsCost, setPartsCost] = useState(editTx?.partsCost ? String(editTx.partsCost) : '');
+  const [partsCost, setPartsCost] = useState(editTx?.partsCost ? String(fromMinor(editTx.partsCost)) : '');
   const [maintenanceStatus, setMaintenanceStatus] = useState(editTx?.maintenanceStatus || 'done');
   const [employeeId, setEmployeeId] = useState(editTx?.employeeId || activeEmployeeId || state.employees[0]?.id || '');
   const [dateKey, setDateKey] = useState(editTx?.dateKey || todayDateKey());
@@ -30,7 +31,14 @@ export default function TransactionModal({
 
   // Line items for POS ('accessory') & Purchase ('purchase')
   const [lines, setLines] = useState(() => {
-    if (editTx?.items?.length) return editTx.items;
+    if (editTx?.items?.length) {
+      return editTx.items.map((item) => ({
+        ...item,
+        unitPrice: fromMinor(item.unitPrice),
+        lineTotal: fromMinor(item.lineTotal),
+        buyPrice: fromMinor(item.buyPrice)
+      }));
+    }
     return [];
   });
   const [pickProductId, setPickProductId] = useState(state.products[0]?.id || '');
@@ -47,7 +55,7 @@ export default function TransactionModal({
     setPickProductId(pid);
     const prod = state.products.find((p) => p.id === pid);
     if (prod) {
-      setPickPrice(String(type === 'purchase' ? prod.buyPrice : prod.sellPrice));
+      setPickPrice(String(fromMinor(type === 'purchase' ? prod.buyPrice : prod.sellPrice)));
     }
   };
 
@@ -70,7 +78,7 @@ export default function TransactionModal({
         brand: prod.brand || '',
         qty: q,
         unitPrice: pr,
-        buyPrice: prod.buyPrice || 0,
+        buyPrice: fromMinor(prod.buyPrice || 0),
         lineTotal: Number((q * pr).toFixed(2))
       }
     ]);
@@ -215,7 +223,7 @@ export default function TransactionModal({
                   <option value="">-- اختار صنف من المخزن --</option>
                   {state.products.map((p) => (
                     <option key={p.id} value={p.id}>
-                      {p.name} {p.brand ? `(${p.brand})` : ''} — متبقي: {p.qty} | {type === 'purchase' ? `شراء ${p.buyPrice}` : `بيع ${p.sellPrice}`}
+                      {p.name} {p.brand ? `(${p.brand})` : ''} — متبقي: {p.qty} | {type === 'purchase' ? `شراء ${fromMinor(p.buyPrice)}` : `بيع ${fromMinor(p.sellPrice)}`}
                     </option>
                   ))}
                 </select>
