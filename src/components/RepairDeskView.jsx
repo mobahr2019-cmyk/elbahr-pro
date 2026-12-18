@@ -6,6 +6,7 @@ import {
   createRepair,
   cancelRepair,
   deliverRepair,
+  planRepairCancellation,
   formatMoney,
   repairOutstanding,
   repairStatusLabel,
@@ -23,6 +24,7 @@ export default function RepairDeskView({ state, onCommit, onNotify, employeeId =
   const [showForm, setShowForm] = useState(false);
   const [form, setForm] = useState({ customerName: '', customerPhone: '', device: '', fault: '', quotedPrice: '', deposit: '', notes: '' });
   const [delivering, setDelivering] = useState(null);
+  const [cancelling, setCancelling] = useState(null);
   const [deliveryVault, setDeliveryVault] = useState('');
   const [partLines, setPartLines] = useState([]);
   const [error, setError] = useState('');
@@ -38,6 +40,10 @@ export default function RepairDeskView({ state, onCommit, onNotify, employeeId =
 
   // Back closes the delivery panel before it moves a screen.
   useAppBack(() => {
+    if (cancelling) {
+      setCancelling(null);
+      return true;
+    }
     if (delivering) {
       setDelivering(null);
       return true;
@@ -93,11 +99,28 @@ export default function RepairDeskView({ state, onCommit, onNotify, employeeId =
 
   const cancel = (repair) => {
     try {
+      // A delivered ticket already posted money: show the reversal before it happens.
+      const plan = planRepairCancellation(state, repair.id);
+      if (plan.delivered) {
+        setCancelling(plan);
+        return;
+      }
       onCommit(cancelRepair(state, repair.id));
       onNotify?.(`تم إلغاء تذكرة ${repair.ticketNumber} وإرجاع القطع للمخزن`, 'success');
     } catch (err) {
       onNotify?.(err.message, 'error');
     }
+  };
+
+  const confirmCancel = () => {
+    if (!cancelling) return;
+    try {
+      onCommit(cancelRepair(state, cancelling.repair.id));
+      onNotify?.(`تم إلغاء تذكرة ${cancelling.repair.ticketNumber} وعكس مبلغها`, 'success');
+    } catch (err) {
+      onNotify?.(err.message, 'error');
+    }
+    setCancelling(null);
   };
 
   const sendWhatsApp = (repair) => {
@@ -310,12 +333,39 @@ export default function RepairDeskView({ state, onCommit, onNotify, employeeId =
                 <a className="btn btn-secondary" href={`tel:${repair.customerPhone}`} style={{ textDecoration: 'none' }}>
                   <Phone size={14} /> اتصال
                 </a>
-                {canCancel && repair.status !== 'delivered' && repair.status !== 'canceled' ? (
+                {canCancel && repair.status !== 'canceled' ? (
                   <button type="button" className="btn btn-danger" onClick={() => cancel(repair)}>
                     <X size={14} /> إلغاء
                   </button>
                 ) : null}
               </div>
+              {cancelling?.repair?.id === repair.id ? (
+                <div style={{ marginTop: 8, padding: 10, border: '1px dashed var(--border)', borderRadius: 10 }}>
+                  <p style={{ fontSize: '0.85rem', marginTop: 0 }}>
+                    التذكرة دي اتسلمت واتسجلت حركة صيانة. لو أكدت الإلغاء، الحركة هتتشال والفلوس هترجع زي ما كانت، والقطع هترجع للمخزن.
+                  </p>
+                  {cancelling.rows.map((row) => (
+                    <div className="stat-row" key={row.vaultId}>
+                      <span>{row.name}</span>
+                      <span>
+                        من <strong>{formatMoney(row.from, cur, hide)}</strong> إلى{' '}
+                        <strong className={row.to < row.from ? 'text-red' : 'text-green'}>{formatMoney(row.to, cur, hide)}</strong>
+                      </span>
+                    </div>
+                  ))}
+                  {cancelling.rows.some((row) => row.negative) ? (
+                    <p className="text-red" style={{ fontSize: '0.8rem' }}>تنبيه: الخزنة هتنزل تحت الصفر.</p>
+                  ) : null}
+                  <div style={{ display: 'flex', gap: 6, marginTop: 8 }}>
+                    <button type="button" className="btn btn-danger" onClick={confirmCancel}>
+                      تأكيد الإلغاء
+                    </button>
+                    <button type="button" className="btn btn-secondary" onClick={() => setCancelling(null)}>
+                      رجوع
+                    </button>
+                  </div>
+                </div>
+              ) : null}
               {delivering?.id === repair.id ? (
                 <div style={{ marginTop: 8, padding: 10, border: '1px dashed var(--border)', borderRadius: 10 }}>
                   <p style={{ fontSize: '0.85rem', marginTop: 0 }}>

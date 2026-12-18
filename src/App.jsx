@@ -53,6 +53,7 @@ import {
   saveState,
   STORAGE_KEY,
   updateTransaction,
+  planTransactionDeletion,
   validateBackupPayload,
   withHawlClock,
   applyVaultRecalculation,
@@ -145,6 +146,7 @@ export default function App() {
   const skipTabPushRef = useRef(false);
   const backHandlerRef = useRef(null);
   const [receiptTxId, setReceiptTxId] = useState(null);
+  const [deletePlan, setDeletePlan] = useState(null);
   const [dayReportBatchId, setDayReportBatchId] = useState(null);
   const [editingGoal, setEditingGoal] = useState(false);
   const [goalDraft, setGoalDraft] = useState('');
@@ -948,13 +950,25 @@ export default function App() {
     setTxModal(null);
   };
 
+  // He can correct any movement he made. The app shows the consequence first — which vault,
+  // from what to what, and whether it lands below zero — and never forbids the correction.
   const handleDeleteTx = (txId) => {
     try {
-      commitState((prev) => deleteTransaction(prev, txId));
+      setDeletePlan(planTransactionDeletion(stateRef.current, txId));
+    } catch (err) {
+      notify(err.message, 'error');
+    }
+  };
+
+  const confirmDeleteTx = () => {
+    if (!deletePlan) return;
+    try {
+      commitState((prev) => deleteTransaction(prev, deletePlan.tx.id));
       notify('تم حذف الحركة وعكس الأرصدة', 'success');
     } catch (err) {
       notify(err.message, 'error');
     }
+    setDeletePlan(null);
   };
 
   const handleCloseDay = () => {
@@ -1780,6 +1794,48 @@ export default function App() {
           onSave={handleSaveTx}
           onClose={() => setTxModal(null)}
         />
+      )}
+
+      {deletePlan && (
+        <div className="modal-backdrop" onClick={() => setDeletePlan(null)}>
+          <div className="modal-card" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-head">
+              <h3 style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                <AlertTriangle size={19} color="var(--primary)" /> حذف حركة: {deletePlan.tx.title}
+              </h3>
+              <button className="icon-square-btn" onClick={() => setDeletePlan(null)}>
+                <X size={17} />
+              </button>
+            </div>
+            <p className="text-muted" style={{ fontSize: '0.84rem' }}>
+              ده اللي هيحصل في الخزن لو أكدت. الحركة هتتشال والأرصدة هتترجع زي ما كانت قبلها.
+            </p>
+            {deletePlan.rows.length === 0 ? (
+              <p className="text-muted">الحركة دي مش مؤثرة على أي خزنة.</p>
+            ) : (
+              deletePlan.rows.map((row) => (
+                <div className="stat-row" key={row.vaultId}>
+                  <span>{row.name}</span>
+                  <span>
+                    من <strong>{formatMoney(row.from, cur, hide)}</strong> إلى{' '}
+                    <strong className={row.to < row.from ? 'text-red' : 'text-green'}>{formatMoney(row.to, cur, hide)}</strong>
+                  </span>
+                </div>
+              ))
+            )}
+            {deletePlan.rows.some((row) => row.negative) ? (
+              <p className="text-red" style={{ fontSize: '0.82rem' }}>
+                تنبيه: الخزنة هتنزل تحت الصفر. مسموح، بس راجع حساباتك بعدها.
+              </p>
+            ) : null}
+            <button className="btn btn-danger btn-block" style={{ marginTop: 8 }} onClick={confirmDeleteTx}>
+              تأكيد الحذف
+            </button>
+            <button className="btn btn-secondary btn-block" style={{ marginTop: 8 }} onClick={() => setDeletePlan(null)}>
+              رجوع
+            </button>
+          </div>
+        </div>
       )}
 
       {receiptTxId && state.transactions.some((t) => t.id === receiptTxId) && (

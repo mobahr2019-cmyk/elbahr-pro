@@ -818,9 +818,6 @@ resetWorld();
   try { setRepairStatus(state, plain.id, 'ready'); } catch { backToReadyThrew = true; }
   check('a delivered ticket cannot go back to ready', backToReadyThrew === true);
 
-  let cancelDeliveredThrew = false;
-  try { cancelRepair(state, plain.id); } catch { cancelDeliveredThrew = true; }
-  check('a delivered ticket cannot be cancelled', cancelDeliveredThrew === true);
 
   // Parts cost reaches profit, once.
   let withParts = createRepair(state, {
@@ -858,6 +855,18 @@ resetWorld();
     deliverRepair(t, t.repairs[0].id, { vaultId: 'nope' });
   } catch { noVaultThrew = true; }
   check('delivery into a missing vault is refused', noVaultThrew === true);
+  // A delivered ticket can be cancelled now, and the money it posted is taken back once.
+  const beforeCancel = state.vaults.find((v) => v.id === cashVault).balance;
+  const deliveredSettlementId = state.repairs.find((r) => r.id === plain.id).settlementTxId;
+  state = cancelRepair(state, plain.id);
+  const cancelledTicket = state.repairs.find((r) => r.id === plain.id);
+  check('a delivered ticket can be cancelled', cancelledTicket.status === 'canceled');
+  check('its money is taken back exactly once', state.vaults.find((v) => v.id === cashVault).balance === beforeCancel - 30000, String(state.vaults.find((v) => v.id === cashVault).balance));
+  check('the settlement movement is gone', state.transactions.every((t) => t.id !== deliveredSettlementId));
+  check('and the ticket records the reversal', cancelledTicket.reversedTxId === deliveredSettlementId);
+  let redeliverThrew = false;
+  try { setRepairStatus(state, plain.id, 'delivered', { vaultId: cashVault }); } catch { redeliverThrew = true; }
+  check('a cancelled delivered ticket cannot be delivered again', redeliverThrew === true);
 }
 
 // ---------------------------------------------------------------- scenario 18
@@ -1371,6 +1380,68 @@ resetWorld();
   check('an open dialog is closed first', nextBackAction({ tabStack: ['home', 'reports'], hasModal: true }).type === 'modal');
   check('an open inline panel is closed first', nextBackAction({ tabStack: ['home', 'reports'], hasModal: true, hasSheet: true }).type === 'sheet');
   check('a dialog beats a tab move', nextBackAction({ tabStack: ['home', 'reports'], hasModal: true }).type !== 'tab');
+}
+
+// ---------------------------------------------------------------- scenario 31
+section('31. the owner can correct his own books');
+resetWorld();
+{
+  const {
+    createInitialState, addTransaction, deleteTransaction, updateTransaction,
+    planTransactionDeletion, computeProfit, derivedVaultBalance, planVaultRecalculation,
+    createRepair, deliverRepair, cancelRepair
+  } = await import('../src/data/accountingEngine.js');
+
+  // An income movement on a vault that is empty: deleting it must not be refused.
+  let state = {
+    ...createInitialState(),
+    vaults: createInitialState().vaults.map((v) => ({ ...v, balance: 0 }))
+  };
+  state = addTransaction(state, { type: 'income', title: 'دخل', amount: 200, paymentMethod: 'cash', vaultId: 'v_cash_main' });
+  const income = state.transactions[0];
+  // simulate the drift: the vault was left at zero
+  state = { ...state, vaults: state.vaults.map((v) => ({ ...v, balance: 0 })) };
+
+  const plan = planTransactionDeletion(state, income.id);
+  check('the plan shows the vault going negative', plan.rows[0].to === -20000 && plan.rows[0].negative === true, JSON.stringify(plan.rows));
+
+  state = deleteTransaction(state, income.id);
+  check('the delete is allowed even with an empty vault', state.transactions.length === 0);
+  const cash = state.vaults.find((v) => v.id === 'v_cash_main');
+  check('the vault goes to exactly minus 200', cash.balance === -20000, String(cash.balance));
+  check('and the balance still matches the movements', derivedVaultBalance(state, cash) === cash.balance, `${derivedVaultBalance(state, cash)} vs ${cash.balance}`);
+  check('the balance review has nothing to correct afterwards', planVaultRecalculation(state).every((row) => !row.differs));
+
+  // Editing an amount moves both the vault and the profit.
+  resetWorld();
+  let edited = { ...createInitialState() };
+  edited = addTransaction(edited, { type: 'income', title: 'دخل', amount: 100, paymentMethod: 'cash', vaultId: 'v_cash_main' });
+  const tx = edited.transactions[0];
+  check('before the edit the vault holds 100', edited.vaults.find((v) => v.id === 'v_cash_main').balance === 10000);
+  edited = updateTransaction(edited, tx.id, { amount: 250 });
+  check('the vault follows the new amount', edited.vaults.find((v) => v.id === 'v_cash_main').balance === 25000, String(edited.vaults.find((v) => v.id === 'v_cash_main').balance));
+  check('and the profit follows too', computeProfit(edited).revenue === 25000, String(computeProfit(edited).revenue));
+
+  // A delivered ticket cancelled from an empty vault: money back once, ticket closed for good.
+  resetWorld();
+  let repairs = {
+    ...createInitialState(),
+    products: [{ id: 'pr1', name: 'شاشة', qty: 5, buyPrice: 3000, sellPrice: 6000, createdAt: new Date().toISOString() }]
+  };
+  repairs = createRepair(repairs, { customerPhone: '01000000000', device: 'Samsung', quotedPrice: 200, parts: [{ productId: 'pr1', qty: 1 }] });
+  const ticket = repairs.repairs[0];
+  repairs = deliverRepair(repairs, ticket.id, { vaultId: 'v_cash_main' });
+  const settlementId = repairs.repairs[0].settlementTxId;
+  check('the delivered ticket posted 200', repairs.vaults.find((v) => v.id === 'v_cash_main').balance === 20000);
+  // drift again: the vault reads zero
+  repairs = { ...repairs, vaults: repairs.vaults.map((v) => ({ ...v, balance: 0 })) };
+  repairs = cancelRepair(repairs, ticket.id);
+  check('cancelling a delivered ticket on an empty vault is allowed', repairs.repairs[0].status === 'canceled');
+  check('the money is reversed once, leaving the vault negative', repairs.vaults.find((v) => v.id === 'v_cash_main').balance === -20000, String(repairs.vaults.find((v) => v.id === 'v_cash_main').balance));
+  check('the settlement movement is gone', repairs.transactions.every((t) => t.id !== settlementId));
+  check('the parts came back to the shelf', repairs.products[0].qty === 5, String(repairs.products[0].qty));
+  check('the vault still matches its movements', derivedVaultBalance(repairs, repairs.vaults.find((v) => v.id === 'v_cash_main')) === -20000);
+  check('the profit no longer counts the repair', computeProfit(repairs).revenue === 0, String(computeProfit(repairs).revenue));
 }
 
 console.log(`\n${failures === 0 ? 'ALL PASS' : `${failures} FAILING`}`);

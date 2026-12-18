@@ -432,7 +432,9 @@ function adjustVault(vaults, vaultId, delta, enforceNonNegative = true) {
   if (enforceNonNegative && nextBal < -0.001) {
     throw new Error(`رصيد "${vaults[idx].name}" غير كافي! المتاح حالياً ${fromMinor(vaults[idx].balance).toLocaleString('ar-EG')} ج.م`);
   }
-  vaults[idx].balance = Math.max(0, nextBal);
+  // A correction may leave a vault below zero. That is a fact to show him, not a value to
+  // clamp: clamping would quietly lose the difference.
+  vaults[idx].balance = nextBal;
 }
 
 function adjustParty(parties, partyId, delta) {
@@ -455,7 +457,7 @@ function applyTransactionEffects(cols, tx, direction = 1) {
         }
         if (tx.partyId) adjustParty(cols.parties, tx.partyId, amt * direction);
       } else {
-        if (tx.vaultId) adjustVault(cols.vaults, tx.vaultId, amt * direction, !enforceGuard);
+        if (tx.vaultId) adjustVault(cols.vaults, tx.vaultId, amt * direction, false);
       }
       break;
     }
@@ -481,7 +483,7 @@ function applyTransactionEffects(cols, tx, direction = 1) {
         }
         if (tx.partyId) adjustParty(cols.parties, tx.partyId, amt * direction);
       } else {
-        if (tx.vaultId) adjustVault(cols.vaults, tx.vaultId, amt * direction, !enforceGuard);
+        if (tx.vaultId) adjustVault(cols.vaults, tx.vaultId, amt * direction, false);
       }
       break;
     }
@@ -518,7 +520,7 @@ function applyTransactionEffects(cols, tx, direction = 1) {
     case 'debt_collect': {
       if (!tx.partyId) throw new Error('اختار العميل أولاً');
       if (!tx.vaultId) throw new Error('اختار الخزنة أو البنك أولاً');
-      adjustVault(cols.vaults, tx.vaultId, amt * direction, !enforceGuard);
+      adjustVault(cols.vaults, tx.vaultId, amt * direction, false);
       adjustParty(cols.parties, tx.partyId, -amt * direction);
       break;
     }
@@ -531,7 +533,7 @@ function applyTransactionEffects(cols, tx, direction = 1) {
     }
     case 'vault_deposit': {
       if (!tx.vaultId) throw new Error('اختار الخزنة أو البنك أولاً');
-      adjustVault(cols.vaults, tx.vaultId, amt * direction, !enforceGuard);
+      adjustVault(cols.vaults, tx.vaultId, amt * direction, false);
       break;
     }
     case 'vault_withdraw': {
@@ -543,7 +545,7 @@ function applyTransactionEffects(cols, tx, direction = 1) {
       if (!tx.vaultId || !tx.toVaultId) throw new Error('اختار خزنة المصدر والوجهة');
       if (tx.vaultId === tx.toVaultId) throw new Error('مينفعش تحوّل لنفس الخزنة');
       adjustVault(cols.vaults, tx.vaultId, -amt * direction, enforceGuard);
-      adjustVault(cols.vaults, tx.toVaultId, amt * direction, !enforceGuard);
+      adjustVault(cols.vaults, tx.toVaultId, amt * direction, false);
       break;
     }
     default:
@@ -692,6 +694,59 @@ export function addTransaction(state, payload) {
   };
 }
 
+// After a correction, the vault's opening amount absorbs the difference, so the stored
+// balance and the movement list still tell the same story.
+function stabilizeVaultOpenings(state, vaultIds) {
+  if (!vaultIds || vaultIds.length === 0) return state;
+  const ids = new Set(vaultIds);
+  return {
+    ...state,
+    vaults: state.vaults.map((vault) =>
+      ids.has(vault.id)
+        ? { ...vault, openingBalance: roundMoney((Number(vault.balance) || 0) - vaultMovementsDelta(state, vault.id)) }
+        : vault
+    )
+  };
+}
+
+// What deleting a movement would do to the money, before he confirms it.
+export function planTransactionDeletion(state, txId) {
+  const tx = (state.transactions || []).find((t) => t.id === txId);
+  if (!tx) throw new Error('الحركة غير موجودة');
+  const cols = cloneCollections(state);
+  applyTransactionEffects(cols, tx, -1);
+  const rows = state.vaults
+    .map((vault) => {
+      const after = cols.vaults.find((x) => x.id === vault.id)?.balance ?? vault.balance;
+      const from = Number(vault.balance) || 0;
+      return { vaultId: vault.id, name: vault.name, from, to: after, negative: after < 0 };
+    })
+    .filter((row) => row.from !== row.to);
+  return { tx, rows, locked: Boolean(tx.batchId) };
+}
+
+// What cancelling a ticket would do, including reversing the money it posted.
+export function planRepairCancellation(state, repairId) {
+  const repair = (state.repairs || []).find((r) => r.id === repairId);
+  if (!repair) throw new Error('التذكرة غير موجودة');
+  const settlement = repair.settlementTxId
+    ? (state.transactions || []).find((t) => t.id === repair.settlementTxId)
+    : null;
+  let rows = [];
+  if (settlement) {
+    const cols = cloneCollections(state);
+    applyTransactionEffects(cols, settlement, -1);
+    rows = state.vaults
+      .map((vault) => {
+        const after = cols.vaults.find((x) => x.id === vault.id)?.balance ?? vault.balance;
+        const from = Number(vault.balance) || 0;
+        return { vaultId: vault.id, name: vault.name, from, to: after, negative: after < 0 };
+      })
+      .filter((row) => row.from !== row.to);
+  }
+  return { repair, settlement, rows, partsReturned: (repair.parts || []).length, delivered: Boolean(repair.settlementTxId) };
+}
+
 export function deleteTransaction(state, txId) {
   const existing = state.transactions.find((t) => t.id === txId);
   if (!existing) throw new Error('الحركة غير موجودة');
@@ -701,10 +756,7 @@ export function deleteTransaction(state, txId) {
   applyTransactionEffects(cols, existing, -1);
   cols.transactions = cols.transactions.filter((t) => t.id !== txId);
 
-  return {
-    ...state,
-    ...cols
-  };
+  return stabilizeVaultOpenings({ ...state, ...cols }, [existing.vaultId, existing.toVaultId].filter(Boolean));
 }
 
 export function updateTransaction(state, txId, updates) {
@@ -921,21 +973,44 @@ export function cancelRepair(state, repairId) {
   const repair = (state.repairs || []).find((r) => r.id === repairId);
   if (!repair) throw new Error('التذكرة غير موجودة');
   if (repair.status === 'canceled') return state;
-  if (repair.status === 'delivered' || repair.settlementTxId) {
-    throw new Error('التذكرة مسلّمة بالفعل — امسح حركة الصيانة الأول لو لازم ترجع');
-  }
+
   const cols = cloneCollections(state);
+  const reversedVaults = [];
+  let transactions = cols.transactions;
+
+  // A delivered ticket posted its money; cancelling it takes that money back, once.
+  if (repair.settlementTxId) {
+    const settlement = (state.transactions || []).find((t) => t.id === repair.settlementTxId);
+    if (settlement) {
+      applyTransactionEffects(cols, settlement, -1);
+      transactions = transactions.filter((t) => t.id !== settlement.id);
+      reversedVaults.push(settlement.vaultId);
+    }
+  }
+
   for (const line of repair.parts || []) {
     const index = cols.products.findIndex((p) => p.id === line.productId);
     if (index !== -1) cols.products[index].qty = Number(cols.products[index].qty) + Number(line.qty || 0);
   }
   const now = new Date().toISOString();
+  cols.transactions = transactions;
   cols.repairs = (state.repairs || []).map((r) =>
     r.id === repairId
-      ? { ...r, status: 'canceled', updatedAt: now, history: [...(r.history || []), { status: 'canceled', at: now }] }
+      ? {
+          ...r,
+          status: 'canceled',
+          updatedAt: now,
+          settlementTxId: '',
+          settledAmount: 0,
+          reversedTxId: repair.settlementTxId || '',
+          history: [
+            ...(r.history || []),
+            { status: 'canceled', at: now, reversedTxId: repair.settlementTxId || '' }
+          ]
+        }
       : r
   );
-  return { ...state, ...cols };
+  return stabilizeVaultOpenings({ ...state, ...cols }, reversedVaults);
 }
 
 export function repairsForStatus(state, statusId) {
