@@ -89,6 +89,26 @@ export async function logoutCloudAccount() {
   } catch { /* ignore */ }
 }
 
+// Proves the shop's own cloud credentials with a plain request, so recovery can check
+// them without opening or disturbing a session on this device.
+export async function verifyShopCredentials(email, password) {
+  try {
+    const response = await fetch(
+      `https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=${DEFAULT_FIREBASE_CONFIG.apiKey}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: String(email || '').trim(), password: String(password || ''), returnSecureToken: true })
+      }
+    );
+    const data = await response.json().catch(() => ({}));
+    if (response.ok && data?.localId) return { ok: true, uid: data.localId };
+    return { ok: false, reason: data?.error?.message || 'UNKNOWN' };
+  } catch (err) {
+    return { ok: false, reason: 'network' };
+  }
+}
+
 export function onCloudAuthChange(callback) {
   const { auth } = getFirebaseInstances();
   return onAuthStateChanged(auth, callback);

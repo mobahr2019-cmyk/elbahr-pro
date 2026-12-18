@@ -90,7 +90,8 @@ import CreateAccountScreen from './components/CreateAccountScreen';
 import TransactionModal from './components/TransactionModal';
 import { ReceiptSheet, DayCloseSheet } from './components/PaperView';
 import UserGate from './components/UserGate';
-import { clearSessionUserId, getSessionUserId, makePinRecord, setSessionUserId } from './utils/users';
+import { clearSessionUserId, getSessionUserId, isSessionVerified, makePinRecord, markSessionVerified, setSessionUserId } from './utils/users';
+import { verifyShopCredentials } from './utils/firebaseSync';
 import VaultsView from './components/VaultsView';
 import InventoryView from './components/InventoryView';
 import RepairDeskView from './components/RepairDeskView';
@@ -832,10 +833,13 @@ export default function App() {
   const accessRole = resolveAccessRole(state, sessionUser || activeEmployee);
   const allow = (capability) => can(accessRole, capability);
   const pinGateOn = usersWithPin(state).length > 0;
-  const needsUserPick = pinGateOn && !sessionUser;
+  // A session already open stays open; a fresh launch asks again.
+  const needsUserPick = pinGateOn && (!sessionUser || !isSessionVerified());
+  const shopHasCloud = Boolean(state.account?.cloud && state.account?.email);
 
   const handleSignedIn = (employee) => {
     setSessionUserId(employee.id);
+    markSessionVerified();
     setSessionUserIdState(employee.id);
     setActiveEmployeeId(employee.id);
     notify(`أهلاً ${employee.name} — ${roleLabel(resolveAccessRole(state, employee))}`, 'success');
@@ -851,6 +855,27 @@ export default function App() {
     clearSessionUserId();
     setSessionUserIdState('');
     setActiveTab('home');
+  };
+
+  const handleSetOwnerPin = async (employee, pin) => {
+    const record = await makePinRecord(pin);
+    commitState((prev) => setEmployeeAccess(prev, employee.id, { pinHash: record.pinHash, pinSalt: record.pinSalt }, accessRole));
+    setSessionUserId(employee.id);
+    markSessionVerified();
+    setSessionUserIdState(employee.id);
+    setActiveEmployeeId(employee.id);
+    notify('تم حفظ رقم صاحب المحل السري', 'success');
+  };
+
+  // Recovery: the shop's own cloud credentials prove it is the owner, then the PIN clears.
+  const handleClearOwnerPin = async (employee, { email, password }) => {
+    if (resolveAccessRole(stateRef.current, employee) !== 'owner') {
+      return { ok: false, reason: 'not_owner' };
+    }
+    const check = await verifyShopCredentials(email, password);
+    if (!check.ok) return check;
+    commitState((prev) => setEmployeeAccess(prev, employee.id, { pinHash: '', pinSalt: '' }, 'owner'));
+    return { ok: true };
   };
 
   const handleSetUserAccess = async (employee, { accessRole: nextRole, pin }) => {
@@ -957,7 +982,15 @@ export default function App() {
     return (
       <>
         {toast && <div className={`toast ${toast.kind}`}>{toast.msg}</div>}
-        <UserGate state={state} onSignedIn={handleSignedIn} onNotify={notify} />
+        <UserGate
+          state={state}
+          onSignedIn={handleSignedIn}
+          onNotify={notify}
+          onSetPin={handleSetOwnerPin}
+          onClearOwnerPin={handleClearOwnerPin}
+          canRecover={shopHasCloud}
+          shopEmail={state.account?.email || ''}
+        />
       </>
     );
   }
@@ -1501,6 +1534,7 @@ export default function App() {
             onSaveEmployee={(emp) => commitState((p) => ({ ...p, employees: [...p.employees, emp] }))}
             canManageUsers={allow('manage_users')}
             canActivateOthers={allow('manage_users')}
+            canSetOwnerPin={shopHasCloud}
             onSetUserAccess={handleSetUserAccess}
             currentUserId={sessionUser?.id || ''}
             onDeleteEmployee={(id) => {

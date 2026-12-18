@@ -5,6 +5,9 @@
 // a lock on the shop's own phone, not bank-grade security - a short PIN cannot be.
 
 const SESSION_KEY = 'hesabati_session_user_v1';
+// The session is remembered per device, but a fresh launch asks for the PIN again: this
+// flag lives only for the life of the tab/app launch.
+const VERIFIED_KEY = 'hesabati_session_verified_v1';
 const PIN_ITERATIONS = 120000;
 
 function toHex(buffer) {
@@ -56,6 +59,22 @@ export function getSessionUserId() {
   }
 }
 
+export function markSessionVerified() {
+  try {
+    sessionStorage.setItem(VERIFIED_KEY, '1');
+  } catch {
+    /* storage blocked: the gate will simply ask again */
+  }
+}
+
+export function isSessionVerified() {
+  try {
+    return sessionStorage.getItem(VERIFIED_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
 export function setSessionUserId(id) {
   try {
     localStorage.setItem(SESSION_KEY, id || '');
@@ -67,6 +86,7 @@ export function setSessionUserId(id) {
 export function clearSessionUserId() {
   try {
     localStorage.removeItem(SESSION_KEY);
+    sessionStorage.removeItem(VERIFIED_KEY);
   } catch {
     /* ignore */
   }

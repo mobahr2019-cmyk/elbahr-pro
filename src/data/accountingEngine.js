@@ -1083,12 +1083,6 @@ export function setEmployeeAccess(state, employeeId, { accessRole, pinHash, pinS
   const employee = (state.employees || []).find((e) => e.id === employeeId);
   if (!employee) throw new Error('الموظف غير موجود');
   if (accessRole && !CAPABILITIES[accessRole]) throw new Error('دور غير معروف');
-  // The owner is never locked behind a PIN: the shop must always be openable by him,
-  // even if a worker's PIN is forgotten.
-  const resultingRole = accessRole || resolveAccessRole(state, employee);
-  if (pinHash && resultingRole === 'owner') {
-    throw new Error('صاحب المحل مينفعش يتقفل برقم سري');
-  }
   if (accessRole && accessRole !== 'owner') {
     const owners = (state.employees || []).filter((e) => resolveAccessRole(state, e) === 'owner');
     if (owners.length <= 1 && resolveAccessRole(state, employee) === 'owner') {

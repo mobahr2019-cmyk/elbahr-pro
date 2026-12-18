@@ -1030,9 +1030,10 @@ resetWorld();
   check('a worker with a PIN is on the entry list', usersWithPin(withPin).some((e) => e.id === 'emp_2'));
   check('a worker without a PIN is not gated', usersWithPin(shop).length === 0);
 
-  let ownerPinThrew = false;
-  try { setEmployeeAccess(shop, 'emp_owner', { pinHash: record.pinHash, pinSalt: record.pinSalt }, 'owner'); } catch { ownerPinThrew = true; }
-  check('the owner can never be locked behind a PIN', ownerPinThrew === true);
+  // The owner now may carry a PIN; recovery with the shop's cloud account is what keeps
+  // him from being locked out, and scenario 25 covers that.
+  const ownerWithPin = setEmployeeAccess(shop, 'emp_owner', { pinHash: record.pinHash, pinSalt: record.pinSalt }, 'owner');
+  check('the owner may carry a PIN', Boolean(ownerWithPin.employees[0].pinHash));
 }
 
 // ---------------------------------------------------------------- scenario 22
@@ -1105,6 +1106,37 @@ resetWorld();
   check('and his name, so the list reads right', bySeller.repairs[0].employeeName === 'أحمد', bySeller.repairs[0].employeeName);
   const noOne = createRepair(shop, { customerPhone: '01000000000', device: 'Nokia' });
   check('a ticket is never left unattributed', Boolean(noOne.repairs[0].employeeId), noOne.repairs[0].employeeId);
+}
+
+// ---------------------------------------------------------------- scenario 25
+section('25. the owner can carry a PIN, and the last owner still stands');
+resetWorld();
+{
+  const { createInitialState, resolveAccessRole, setEmployeeAccess, usersWithPin } = await import('../src/data/accountingEngine.js');
+  const { makePinRecord, verifyPin } = await import('../src/utils/users.js');
+  const shop = {
+    ...createInitialState(),
+    employees: [
+      { id: 'emp_owner', name: 'صاحب المحل', role: 'مدير', active: true },
+      { id: 'emp_2', name: 'أحمد', role: 'بائع', active: true }
+    ]
+  };
+  const record = await makePinRecord('7788');
+  const locked = setEmployeeAccess(shop, 'emp_owner', { pinHash: record.pinHash, pinSalt: record.pinSalt }, 'owner');
+  const owner = locked.employees.find((e) => e.id === 'emp_owner');
+  check('the owner may now hold a PIN', Boolean(owner.pinHash));
+  check('the owner is on the entry list once he has one', usersWithPin(locked).some((e) => e.id === 'emp_owner'));
+  check('his PIN verifies like anyone else', (await verifyPin('7788', owner)) === true);
+  check('a wrong PIN is still refused', (await verifyPin('0000', owner)) === false);
+
+  const cleared = setEmployeeAccess(locked, 'emp_owner', { pinHash: '', pinSalt: '' }, 'owner');
+  check('recovery can clear the owner PIN', Boolean(cleared.employees.find((e) => e.id === 'emp_owner').pinHash) === false);
+  check('with no PIN the owner opens freely', usersWithPin(cleared).length === 0);
+
+  let lastOwnerThrew = false;
+  try { setEmployeeAccess(locked, 'emp_owner', { accessRole: 'seller' }, 'owner'); } catch { lastOwnerThrew = true; }
+  check('the last owner still cannot be demoted, PIN or no PIN', lastOwnerThrew === true);
+  check('the owner role is still the owner role', resolveAccessRole(locked, owner) === 'owner');
 }
 
 console.log(`\n${failures === 0 ? 'ALL PASS' : `${failures} FAILING`}`);

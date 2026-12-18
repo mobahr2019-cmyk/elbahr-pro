@@ -16,7 +16,8 @@ export default function PartiesView({
   canManageUsers = false,
   onSetUserAccess,
   currentUserId = '',
-  canActivateOthers = false
+  canActivateOthers = false,
+  canSetOwnerPin = false
 }) {
   const hide = state.settings.hideAmounts;
   const cur = state.settings.currency;
@@ -340,9 +341,9 @@ export default function PartiesView({
                     الصلاحية: {roleLabel(resolveAccessRole(state, emp))}
                     {emp.pinHash ? ' · محمي برقم سري' : ' · بدون رقم سري'}
                   </div>
-                  {canManageUsers && resolveAccessRole(state, emp) === 'owner' ? (
+                  {canManageUsers && resolveAccessRole(state, emp) === 'owner' && !canSetOwnerPin ? (
                     <p className="text-muted" style={{ fontSize: '0.75rem', margin: 0 }}>
-                      صاحب المحل بيدخل من غير رقم سري — الرقم السري للعاملين.
+                      صاحب المحل بيدخل من غير رقم سري لأن المحل ملوش حساب سحابي (الحساب السحابي هو طريق الاستعادة).
                     </p>
                   ) : null}
                   {canManageUsers ? (
@@ -357,7 +358,7 @@ export default function PartiesView({
                           <option key={r.id} value={r.id}>{r.label}</option>
                         ))}
                       </select>
-                      {resolveAccessRole(state, emp) === 'owner' ? null : pinFor === emp.id ? (
+                      {resolveAccessRole(state, emp) === 'owner' && !canSetOwnerPin ? null : pinFor === emp.id ? (
                         <>
                           <input
                             className="form-input"
