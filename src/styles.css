@@ -1065,3 +1065,26 @@ button {
     padding: 0 !important;
   }
 }
+
+/* A device waiting on the counter, inside the repair card on the home screen. */
+.ready-repair-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: var(--surface-2);
+  font-size: 0.8rem;
+}
+.ready-repair-name {
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ready-repair-amount {
+  color: var(--gold);
+  font-weight: 700;
+  white-space: nowrap;
+}

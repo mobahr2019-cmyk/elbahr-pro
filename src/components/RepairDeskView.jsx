@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Wrench, Plus, MessageCircle, Check, X, Phone, Package } from 'lucide-react';
 import { useAppBack } from '../utils/backNavigation';
 import {
@@ -17,7 +17,7 @@ import {
 
 const FILTERS = [{ id: 'all', label: 'الكل' }, ...REPAIR_STATUSES];
 
-export default function RepairDeskView({ state, onCommit, onNotify, employeeId = '', canDeliver = true, canCancel = true }) {
+export default function RepairDeskView({ state, onCommit, onNotify, employeeId = '', canDeliver = true, canCancel = true, openFormSignal = 0 }) {
   const cur = state.settings?.currency || 'ج.م';
   const hide = Boolean(state.settings?.hideAmounts);
   const [filter, setFilter] = useState('all');
@@ -28,6 +28,13 @@ export default function RepairDeskView({ state, onCommit, onNotify, employeeId =
   const [deliveryVault, setDeliveryVault] = useState('');
   const [partLines, setPartLines] = useState([]);
   const [error, setError] = useState('');
+
+  // Asked for from the home screen: open the ticket form straight away.
+  useEffect(() => {
+    if (!openFormSignal) return;
+    setError('');
+    setShowForm(true);
+  }, [openFormSignal]);
 
   const repairs = useMemo(() => repairsForStatus(state, filter), [state, filter]);
   const readyCount = useMemo(() => (state.repairs || []).filter((r) => r.status === 'ready').length, [state]);

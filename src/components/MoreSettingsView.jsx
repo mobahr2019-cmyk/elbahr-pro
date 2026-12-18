@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import {
+  ArrowDownLeft,
   Cloud,
   Palette,
   Shield,
@@ -44,6 +45,7 @@ export default function MoreSettingsView({
   onRetryFailedSync,
   conflictsCount = 0,
   onNavigate,
+  onOpenPurchase,
   onUpdateSettings,
   onManualSyncNow,
   onOpenConflicts,
@@ -186,6 +188,15 @@ export default function MoreSettingsView({
             <div>
               <div className="module-title">العملاء والموردين والموظفين</div>
               <div className="module-sub">الدفاتر والورديات</div>
+            </div>
+          </div>
+        </button>
+        <button className="module-card" onClick={() => onOpenPurchase?.()}>
+          <div className="module-card-info">
+            <div className="module-icon"><ArrowDownLeft size={18} /></div>
+            <div>
+              <div className="module-title">+ شراء بضاعة (داخل للمخزن)</div>
+              <div className="module-sub">فاتورة نقدي أو آجل على المورد</div>
             </div>
           </div>
         </button>

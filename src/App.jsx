@@ -60,6 +60,7 @@ import {
   planVaultRecalculation,
   moneyFromInput,
   removeParty,
+  repairOutstanding,
   setPartyBalance,
   fromMinor
 } from './data/accountingEngine';
@@ -138,6 +139,8 @@ export default function App() {
   stateRef.current = state;
 
   const [activeTab, setActiveTab] = useState('home'); // 'home' | 'debts' | 'zakat' | 'reports' | 'more' | 'inventory' | 'vaults'
+  // Bumped when he asks for a new repair ticket from the home screen, so the desk opens its form.
+  const [repairFormSignal, setRepairFormSignal] = useState(0);
   const [activeEmployeeId, setActiveEmployeeId] = useState(() => loadState().employees[0]?.id || '');
 
   // Home daily log search & filters
@@ -946,6 +949,10 @@ export default function App() {
       notify(err.message, 'error');
     }
   };
+  // The devices waiting on the counter, newest ticket first.
+  const readyRepairs = (state.repairs || [])
+    .filter((r) => r.status === 'ready' && !r.deleted)
+    .sort((a, b) => (Number(b.ticketNumber) || 0) - (Number(a.ticketNumber) || 0));
   const goalPct = state.settings.monthlyGoal > 0
     ? Math.max(0, Math.min(100, Math.round((stats.currentMonthNet / state.settings.monthlyGoal) * 100)))
     : 0;
@@ -1372,8 +1379,16 @@ export default function App() {
               <button className="action-btn" onClick={() => setTxModal({ mode: 'accessory' })}>
                 <ShoppingCart size={16} color="var(--green)" /> نقطة بيع
               </button>
-              <button className="action-btn" onClick={() => setTxModal({ mode: 'maintenance' })}>
-                <Wrench size={16} color="var(--gold)" /> + صيانة
+              {/* A device is recorded as a ticket, never as a loose maintenance movement:
+                  repair money only reaches the ledger when the ticket is handed over. */}
+              <button
+                className="action-btn"
+                onClick={() => {
+                  setRepairFormSignal((n) => n + 1);
+                  setActiveTab('repairs');
+                }}
+              >
+                <Wrench size={16} color="var(--gold)" /> + تذكرة صيانة
               </button>
               <button className="action-btn" onClick={() => setTxModal({ mode: 'expense' })}>
                 <ArrowUpRight size={16} color="var(--red)" /> + مصروف (خارج)
@@ -1382,65 +1397,37 @@ export default function App() {
 
             {/* Quick Modules Shortcuts */}
             <section className="module-list">
-              <button className="module-card" onClick={() => setActiveTab('repairs')}>
-                <div className="module-card-info">
+              <button className="module-card" onClick={() => setActiveTab('repairs')} style={{ alignItems: 'flex-start' }}>
+                <div className="module-card-info" style={{ flex: 1 }}>
                   <div className="module-icon"><Wrench size={20} /></div>
-                  <div>
+                  <div style={{ flex: 1 }}>
                     <div className="module-title">ورشة الصيانة</div>
                     <div className="module-sub">
-                      {(state.repairs || []).filter((r) => r.status === 'ready').length} جاهز للتسليم •{' '}
+                      {readyRepairs.length} جاهز للتسليم •{' '}
                       {(state.repairs || []).filter((r) => r.status === 'new' || r.status === 'in_progress').length} شغّال
                     </div>
+                    {readyRepairs.length > 0 && (
+                      <div style={{ marginTop: 8, display: 'grid', gap: 6 }}>
+                        {readyRepairs.slice(0, 3).map((r) => (
+                          <div key={r.id} className="ready-repair-row">
+                            <span className="ready-repair-name">
+                              <strong>#{r.ticketNumber}</strong> {r.customerName || 'عميل'} — {r.device}
+                            </span>
+                            <span className="ready-repair-amount">{formatMoney(repairOutstanding(r), cur, hide)}</span>
+                          </div>
+                        ))}
+                        {readyRepairs.length > 3 && (
+                          <span className="text-muted" style={{ fontSize: '0.76rem' }}>
+                            و{readyRepairs.length - 3} جهاز كمان في الورشة
+                          </span>
+                        )}
+                      </div>
+                    )}
                   </div>
                 </div>
                 <ChevronLeft size={18} color="var(--primary)" />
               </button>
 
-              <button className="module-card" onClick={() => setActiveTab('inventory')}>
-                <div className="module-card-info">
-                  <div className="module-icon"><Package size={20} /></div>
-                  <div>
-                    <div className="module-title">بضاعة المحل والتوالف</div>
-                    <div className="module-sub">
-                      {stats.stockCount} صنف متاح • قيمة الشراء {formatMoney(stats.stockBuyValue, cur, hide)}
-                    </div>
-                  </div>
-                </div>
-                <ChevronLeft size={18} color="var(--primary)" />
-              </button>
-
-              <button className="module-card" onClick={() => setActiveTab('vaults')}>
-                <div className="module-card-info">
-                  <div className="module-icon"><Wallet size={20} /></div>
-                  <div>
-                    <div className="module-title">البنوك والخزن</div>
-                    <div className="module-sub">إيداع وسحب وتحويل بين الخزن والمحافظ</div>
-                  </div>
-                </div>
-                <ChevronLeft size={18} color="var(--primary)" />
-              </button>
-
-              <button className="module-card" onClick={() => setActiveTab('debts')}>
-                <div className="module-card-info">
-                  <div className="module-icon"><Users size={20} /></div>
-                  <div>
-                    <div className="module-title">العملاء والموردين والموظفين</div>
-                    <div className="module-sub">دفتر كل واحد • قبض وسداد • تبديل الموظف</div>
-                  </div>
-                </div>
-                <ChevronLeft size={18} color="var(--primary)" />
-              </button>
-
-              <button className="module-card" onClick={() => setTxModal({ mode: 'purchase' })}>
-                <div className="module-card-info">
-                  <div className="module-icon"><ArrowDownLeft size={20} /></div>
-                  <div>
-                    <div className="module-title">+ شراء بضاعة (داخل للمخزن)</div>
-                    <div className="module-sub">فاتورة بسطور نقدي أو آجل على المورد</div>
-                  </div>
-                </div>
-                <ChevronLeft size={18} color="var(--primary)" />
-              </button>
             </section>
 
             {/* Search & Month Switcher */}
@@ -1581,6 +1568,7 @@ export default function App() {
         {activeTab === 'repairs' && (
           <RepairDeskView
             state={state}
+            openFormSignal={repairFormSignal}
             employeeId={activeEmployeeId}
             onCommit={commitState}
             onNotify={notify}
@@ -1757,6 +1745,7 @@ export default function App() {
             }}
             conflictsCount={conflicts.length}
             onNavigate={setActiveTab}
+            onOpenPurchase={() => setTxModal({ mode: 'purchase' })}
             onUpdateSettings={(partial) => commitState((p) => ({ ...p, settings: { ...p.settings, ...partial } }))}
             onManualSyncNow={async () => {
               if (cloudUid) {
