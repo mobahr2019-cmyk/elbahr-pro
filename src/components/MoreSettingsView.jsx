@@ -39,6 +39,7 @@ export default function MoreSettingsView({
   syncStatus,
   cloudUid,
   pendingSyncCount = 0,
+  syncDiag = null,
   conflictsCount = 0,
   onNavigate,
   onUpdateSettings,
@@ -220,6 +221,20 @@ export default function MoreSettingsView({
             <strong className="text-gold">{pendingSyncCount} تعديل بالانتظار</strong>
           </div>
         )}
+        <div className="stat-row">
+          <span className="text-muted">آخر رفع ناجح للسحابة</span>
+          <strong>
+            {syncDiag?.lastSuccessAt
+              ? new Date(syncDiag.lastSuccessAt).toLocaleTimeString('ar-EG', { hour: '2-digit', minute: '2-digit' })
+              : 'لسه ما حصلش'}
+          </strong>
+        </div>
+        {syncDiag?.lastError ? (
+          <div className="stat-row">
+            <span className="text-muted">آخر مشكلة في المزامنة</span>
+            <strong className="text-red" style={{ fontSize: '0.8rem', textAlign: 'left' }}>{syncDiag.lastError}</strong>
+          </div>
+        ) : null}
         <div className="stat-row">
           <span className="text-muted">سجل تعارضات المزامنة</span>
           <button type="button" className="mini-btn" onClick={onOpenConflicts}>

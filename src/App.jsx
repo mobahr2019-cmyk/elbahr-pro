@@ -82,6 +82,7 @@ import {
   getSyncQueue,
   mergeRemoteCollection,
   purgeNoiseConflicts,
+  readSyncDiag,
   runIdempotentMigrationV2,
   stopShopSyncV2,
   subscribeShopV2,
@@ -150,6 +151,7 @@ export default function App() {
   const [conflicts, setConflicts] = useState(() => getConflicts());
   const [showConflictsModal, setShowConflictsModal] = useState(false);
   const [pendingSyncCount, setPendingSyncCount] = useState(() => getSyncQueue().length);
+  const [syncDiag, setSyncDiag] = useState(() => readSyncDiag());
   const [visibleTxLimit, setVisibleTxLimit] = useState(100);
 
   // Sync & Toast
@@ -974,6 +976,18 @@ export default function App() {
     if (sessionUser && activeEmployeeId !== sessionUser.id) setActiveEmployeeId(sessionUser.id);
   }, [sessionUser?.id]);
 
+  useEffect(() => {
+    const tick = () => {
+      setSyncDiag(readSyncDiag());
+      if (!cloudUid || syncPausedRef.current) return;
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+      if (getSyncQueue(cloudUid).length === 0) return;
+      triggerQueueFlush(cloudUid);
+    };
+    const timer = setInterval(tick, 30000);
+    return () => clearInterval(timer);
+  }, [cloudUid]);
+
   const needsBackupReminder =
     hasShopData(state) &&
     (!state.settings.lastBackupAt || Date.now() - Number(state.settings.lastBackupAt) >= SEVEN_DAYS_MS);
@@ -1623,6 +1637,7 @@ export default function App() {
             syncStatus={syncStatus}
             cloudUid={cloudUid}
             pendingSyncCount={pendingSyncCount}
+            syncDiag={syncDiag}
             conflictsCount={conflicts.length}
             onNavigate={setActiveTab}
             onUpdateSettings={(partial) => commitState((p) => ({ ...p, settings: { ...p.settings, ...partial } }))}

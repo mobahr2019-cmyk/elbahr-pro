@@ -36,6 +36,10 @@ const QUEUE_KEY = 'hesabati_sync_queue_v2';
 const TOMBSTONES_KEY = 'hesabati_sync_tombstones_v2';
 const CONFLICTS_KEY = 'hesabati_sync_conflicts_v2';
 const SEQ_KEY = 'hesabati_sync_seq_v2';
+const DIAG_KEY = 'hesabati_sync_diag_v2';
+// A write that never settles must not freeze the whole queue: Firestore's client keeps a
+// write pending while it cannot reach the server, and the promise never rejects.
+const WRITE_TIMEOUT_MS = 20000;
 const BATCH_CHUNK_SIZE = 400; // Safe below Firestore's 500-op writeBatch limit
 
 // An explicit upload means "this device's books win": records the cloud holds that this
@@ -143,6 +147,45 @@ function cleanForFirestore(obj) {
 }
 
 // --- Tombstones (Delete-Wins Guard) ---
+// What the shop can be told about sync, in its own words.
+export function readSyncDiag() {
+  try {
+    const raw = localStorage.getItem(DIAG_KEY);
+    return raw ? JSON.parse(raw) : { lastSuccessAt: 0, lastErrorAt: 0, lastError: '', pending: 0 };
+  } catch {
+    return { lastSuccessAt: 0, lastErrorAt: 0, lastError: '', pending: 0 };
+  }
+}
+
+function writeSyncDiag(patch) {
+  try {
+    const next = { ...readSyncDiag(), ...patch };
+    localStorage.setItem(DIAG_KEY, JSON.stringify(next));
+  } catch {
+    /* storage blocked: the badge simply keeps its last text */
+  }
+}
+
+function withTimeout(promise, ms, label) {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      const err = new Error(label || 'timeout');
+      err.code = 'sync-timeout';
+      reject(err);
+    }, ms);
+    promise.then(
+      (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      (err) => {
+        clearTimeout(timer);
+        reject(err);
+      }
+    );
+  });
+}
+
 export function getTombstones() {
   return readJson(TOMBSTONES_KEY, {});
 }
@@ -554,7 +597,11 @@ export async function flushSyncQueue(uid, onStatus, options = {}) {
       if (typeof navigator !== 'undefined' && navigator.onLine === false) break;
       try {
         if (item.op === 'meta') {
-          await writeMetaSafe(db, uid, item.payload, item.clientUpdatedAt, legacyFlag);
+          await withTimeout(
+            writeMetaSafe(db, uid, item.payload, item.clientUpdatedAt, legacyFlag),
+            WRITE_TIMEOUT_MS,
+            'meta'
+          );
         } else {
           // Local delete-wins safeguard
           if (item.op === 'upsert' && isTombstoned(item.col, item.id)) {
@@ -639,12 +686,24 @@ export async function flushSyncQueue(uid, onStatus, options = {}) {
             updatedAt: serverTimestamp(),
             clientUpdatedAt: item.clientUpdatedAt || Date.now()
           };
-          await setDoc(ref, docBody, { merge: true });
+          await withTimeout(setDoc(ref, docBody, { merge: true }), WRITE_TIMEOUT_MS, item.col);
         }
         removeQueuedItem(item.queueKey);
         flushed += 1;
+        writeSyncDiag({ lastSuccessAt: Date.now(), pending: getSyncQueue(uid).length, lastError: '' });
       } catch (err) {
         const remaining = getSyncQueue(uid).length;
+        const reason =
+          err?.code === 'sync-timeout'
+            ? 'مفيش اتصال بالسحابة — الرفع واقف ومحاولة تانية بتحصل'
+            : err?.code === 'permission-denied'
+              ? 'السحابة رفضت الكتابة (صلاحيات الحساب)'
+              : err?.code === 'unauthenticated'
+                ? 'الحساب محتاج تسجيل دخول تاني للسحابة'
+                : err?.code === 'resource-exhausted'
+                  ? 'حد الاستخدام اليومي للسحابة اتعدى'
+                  : `خطأ في المزامنة: ${err?.code || err?.message || 'غير معروف'}`;
+        writeSyncDiag({ lastErrorAt: Date.now(), lastError: reason, pending: remaining });
         onStatus?.({ state: 'error', label: `محفوظ محلياً (${remaining} بالانتظار)` });
         return { flushed, remaining, conflicts: detectedConflicts, error: err };
       }
