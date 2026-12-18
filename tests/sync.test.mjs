@@ -1739,5 +1739,117 @@ resetWorld();
   check('and leaves the queue empty', getSyncQueue(UID).length === 0);
 }
 
+
+// ---------------------------------------------------------------- scenario 36
+section('36. what he types is pounds, and the books hold piastres');
+resetWorld();
+{
+  const {
+    createInitialState, moneyFromInput, formatMoney, addTransaction, updateTransaction,
+    createRepair, setPartyBalance, partyMovementsDelta, migrateStateToPiastres
+  } = await import('../src/data/accountingEngine.js');
+
+  check('typing 100 is 10,000 piastres', moneyFromInput('100') === 10000, String(moneyFromInput('100')));
+  check('typing 12.75 is 1,275 piastres', moneyFromInput('12.75') === 1275, String(moneyFromInput('12.75')));
+  check('typing 1,000 with a comma still works', moneyFromInput('1,000') === 100000, String(moneyFromInput('1,000')));
+  check('an empty box is zero, not a NaN', moneyFromInput('') === 0);
+  check('and it reads back as the number he typed', formatMoney(10000, '') === '100' && formatMoney(1275, '') === '12.75', `${formatMoney(10000, '')} / ${formatMoney(1275, '')}`);
+
+  let state = createInitialState();
+  const opening = moneyFromInput('100');
+  state = { ...state, parties: [{ id: 'party_1', role: 'customer', name: 'عميل', openingBalance: opening, balance: opening, createdAt: new Date().toISOString() }] };
+  const party = state.parties[0];
+  check('a customer created with 100 holds 10,000 piastres', party.balance === 10000, String(party.balance));
+  check('and shows as 100', formatMoney(party.balance, '') === '100');
+
+  let withTx = addTransaction(state, { type: 'income', title: 'دخل', amount: '100', paymentMethod: 'cash', vaultId: 'v_cash_main' });
+  check('a movement of 100 stores 10,000 piastres', withTx.transactions[0].amount === 10000, String(withTx.transactions[0].amount));
+  check('and the vault moves by 100 pounds', withTx.vaults.find((v) => v.id === 'v_cash_main').balance === 10000);
+
+  const txId = withTx.transactions[0].id;
+  const edited = updateTransaction(withTx, txId, { amount: '12.75' });
+  check('editing the amount to 12.75 stores 1,275', edited.transactions[0].amount === 1275, String(edited.transactions[0].amount));
+  const untouched = updateTransaction(edited, txId, { notes: 'ملاحظة' });
+  check('editing something else leaves the amount alone', untouched.transactions[0].amount === 1275, String(untouched.transactions[0].amount));
+  check('and the vault follows to 12.75, not 1,275 pounds', untouched.vaults.find((v) => v.id === 'v_cash_main').balance === 1275, String(untouched.vaults.find((v) => v.id === 'v_cash_main').balance));
+
+  let desk = createRepair(createInitialState(), { customerName: 'عميل', customerPhone: '01000000000', device: 'Samsung', quotedPrice: '100', deposit: '12.75' });
+  check('a repair quoted 100 stores 10,000', desk.repairs[0].quotedPrice === 10000, String(desk.repairs[0].quotedPrice));
+  check('and a deposit of 12.75 stores 1,275', desk.repairs[0].deposit === 1275, String(desk.repairs[0].deposit));
+
+  const deposit = addTransaction(createInitialState(), { type: 'vault_deposit', title: 'إيداع', amount: '100', vaultId: 'v_cash_main' });
+  check('a vault deposit of 100 adds 10,000 piastres', deposit.vaults.find((v) => v.id === 'v_cash_main').balance === 10000);
+  const paying = addTransaction(
+    { ...createInitialState(), parties: [{ id: 'party_1', role: 'customer', name: 'عميل', balance: 10000, openingBalance: 10000, createdAt: new Date().toISOString() }] },
+    { type: 'debt_collect', title: 'قبض', amount: '100', partyId: 'party_1', vaultId: 'v_cash_main' }
+  );
+  check('collecting 100 stores 10,000 on the movement', paying.transactions[0].amount === 10000, String(paying.transactions[0].amount));
+  check('and clears the customer to zero', paying.parties[0].balance === 0, String(paying.parties[0].balance));
+
+  const corrected = setPartyBalance(paying, 'party_1', '250.5');
+  check('a corrected balance of 250.50 is 25,050 piastres', corrected.parties[0].balance === 25050, String(corrected.parties[0].balance));
+  check('and the card stays consistent with its own movements', corrected.parties[0].openingBalance === 25050 - partyMovementsDelta(corrected, 'party_1'), `${corrected.parties[0].openingBalance} vs ${25050 - partyMovementsDelta(corrected, 'party_1')}`);
+  check('the movements themselves are untouched by the correction', corrected.transactions[0].amount === 10000);
+
+  // Save, reload, save again: the stored shop is already in piastres and must not move.
+  const saved = { ...corrected, moneyUnit: 'piastres' };
+  const reloaded = migrateStateToPiastres(saved);
+  const savedAgain = migrateStateToPiastres(reloaded.state);
+  check('a shop already in piastres is not converted again', reloaded.migrated === false && savedAgain.migrated === false);
+  check('so a reload cannot multiply the numbers again', reloaded.state.parties[0].balance === 25050 && savedAgain.state.parties[0].balance === 25050, `${reloaded.state.parties[0].balance} / ${savedAgain.state.parties[0].balance}`);
+  check('and the movement amount survives the round trip', savedAgain.state.transactions[0].amount === 10000, String(savedAgain.state.transactions[0].amount));
+}
+
+// ---------------------------------------------------------------- scenario 37
+section('37. a customer he made by mistake can be removed, and the books stay whole');
+resetWorld();
+{
+  const {
+    createInitialState, addTransaction, planPartyRemoval, removeParty, computeProfit, derivedVaultBalance
+  } = await import('../src/data/accountingEngine.js');
+
+  const base = () => ({
+    ...createInitialState(),
+    parties: [
+      { id: 'p_empty', role: 'customer', name: 'عميل بالغلط', balance: 10000, openingBalance: 10000, createdAt: new Date().toISOString() },
+      { id: 'p_used', role: 'customer', name: 'عميل عليه حركات', balance: 0, openingBalance: 0, createdAt: new Date().toISOString() }
+    ]
+  });
+
+  let state = base();
+  const emptyPlan = planPartyRemoval(state, 'p_empty');
+  check('a party with no movements offers a plain delete', emptyPlan.hasMovements === false && emptyPlan.options.join() === 'delete');
+  check('and the confirm knows its balance', emptyPlan.balance === 10000, String(emptyPlan.balance));
+  state = removeParty(state, 'p_empty');
+  check('the empty party is gone', state.parties.every((p) => p.id !== 'p_empty'));
+  check('and no money moved', state.transactions.length === 0);
+
+  let used = addTransaction(base(), {
+    type: 'accessory', title: 'بيع آجل', amount: '100', paymentMethod: 'credit', partyId: 'p_used'
+  });
+  const beforeProfit = computeProfit(used);
+  const beforeVault = derivedVaultBalance(used, used.vaults.find((v) => v.id === 'v_cash_main'));
+  const usedPlan = planPartyRemoval(used, 'p_used');
+  check('a party with movements is a different question', usedPlan.hasMovements === true && usedPlan.movementsCount === 1);
+  check('and the default answer is archive', removeParty(used, 'p_used').parties.find((p) => p.id === 'p_used').archived === true);
+  const archived = removeParty(used, 'p_used', { mode: 'archive' });
+  check('the movement survives archiving', archived.transactions.length === 1 && archived.transactions[0].partyId === 'p_used');
+  check('the balance on the card survives too', archived.parties.find((p) => p.id === 'p_used').balance === used.parties.find((p) => p.id === 'p_used').balance);
+  check('profit is unchanged by archiving', computeProfit(archived).revenue === beforeProfit.revenue && computeProfit(archived).net === beforeProfit.net);
+  check('and the vault is unchanged', derivedVaultBalance(archived, archived.vaults.find((v) => v.id === 'v_cash_main')) === beforeVault);
+
+  const unassigned = removeParty(used, 'p_used', { mode: 'unassign' });
+  check('the card is gone', unassigned.parties.every((p) => p.id !== 'p_used'));
+  check('the movement is still in the ledger', unassigned.transactions.length === 1);
+  check('with its amount untouched', unassigned.transactions[0].amount === 10000, String(unassigned.transactions[0].amount));
+  check('and no party attached', unassigned.transactions[0].partyId === '');
+  check('profit is unchanged by unassigning', computeProfit(unassigned).revenue === beforeProfit.revenue && computeProfit(unassigned).net === beforeProfit.net);
+  check('and the vault is unchanged', derivedVaultBalance(unassigned, unassigned.vaults.find((v) => v.id === 'v_cash_main')) === beforeVault);
+
+  let refused = false;
+  try { removeParty(used, 'p_used', { mode: 'delete' }); } catch { refused = true; }
+  check('deleting a party that has movements is refused outright', refused === true);
+}
+
 console.log(`\n${failures === 0 ? 'ALL PASS' : `${failures} FAILING`}`);
 process.exitCode = failures === 0 ? 0 : 1;

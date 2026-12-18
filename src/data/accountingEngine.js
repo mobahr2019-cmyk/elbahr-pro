@@ -43,6 +43,18 @@ export function toMinor(pounds) {
   return Math.round(num * 100);
 }
 
+// The one place a number typed by a person becomes piastres. Every screen that takes a
+// money amount calls this exactly once: 100 -> 10000, 12.75 -> 1275. Nothing else in the
+// app multiplies a typed value again, so a value can never be converted twice.
+export function moneyFromInput(value) {
+  if (value === undefined || value === null) return 0;
+  const cleaned = typeof value === 'string' ? value.replace(/[,\s]/g, '').trim() : value;
+  if (cleaned === '') return 0;
+  const num = Number(cleaned);
+  if (!Number.isFinite(num)) return 0;
+  return Math.round(num * 100);
+}
+
 export function fromMinor(piastres) {
   const num = Number(piastres);
   if (!Number.isFinite(num)) return 0;
@@ -439,7 +451,10 @@ function adjustVault(vaults, vaultId, delta, enforceNonNegative = true) {
 
 function adjustParty(parties, partyId, delta) {
   const idx = parties.findIndex((p) => p.id === partyId);
-  if (idx === -1) throw new Error('العميل أو المورد المختار غير موجود');
+  // A movement can outlive its party card: the shop removed the customer but kept the
+  // movements in the books. There is simply no balance left to move. Refusing here would
+  // make such a movement impossible to edit or delete.
+  if (idx === -1) return;
   parties[idx].balance = Number((parties[idx].balance + delta).toFixed(2));
 }
 
@@ -787,8 +802,25 @@ export function updateTransaction(state, txId, updates) {
   if (!existing) throw new Error('الحركة غير موجودة');
   if (existing.batchId) throw new Error('لا يمكن تعديل حركة داخل دفعة مقفولة ومحمية');
 
-  const amt = Number(updates.amount ?? existing.amount);
-  if (!Number.isFinite(amt) || amt <= 0) throw new Error('المبلغ لازم يكون أكبر من صفر');
+  // A typed amount arrives in pounds; a caller that leaves the amount out keeps the stored
+  // piastres untouched. Converting the stored value again is what turns 100 into 10,000.
+  const typedAmount = updates.amount === undefined || updates.amount === null || updates.amount === ''
+    ? Number(existing.amount) || 0
+    : moneyFromInput(updates.amount);
+  if (!Number.isFinite(typedAmount) || typedAmount <= 0) throw new Error('المبلغ لازم يكون رقم أكبر من صفر');
+
+  // The same rule for the other money on the movement: the parts cost and the sold/bought lines.
+  const nextPartsCost = updates.partsCost === undefined
+    ? (Number(existing.partsCost) || 0)
+    : moneyFromInput(updates.partsCost);
+  const nextItems = Array.isArray(updates.items)
+    ? updates.items.map((item) => ({
+        ...item,
+        unitPrice: moneyFromInput(item.unitPrice),
+        lineTotal: moneyFromInput(item.lineTotal),
+        buyPrice: moneyFromInput(item.buyPrice)
+      }))
+    : existing.items;
 
   const cols = cloneCollections(state);
   // 1. Reverse old
@@ -798,7 +830,9 @@ export function updateTransaction(state, txId, updates) {
   const updatedTx = {
     ...existing,
     ...updates,
-    amount: toMinor(amt),
+    amount: typedAmount,
+    partsCost: nextPartsCost,
+    items: nextItems,
     dateKey: nextDateKey,
     monthKey: monthKeyFromDate(nextDateKey),
     partyName: updates.partyId !== undefined
@@ -817,6 +851,84 @@ export function updateTransaction(state, txId, updates) {
     ...state,
     ...cols
   };
+}
+
+// --- Customers and suppliers ----------------------------------------------
+// What one movement does to a party's balance, matching applyTransactionEffects exactly.
+export function partyMovementDelta(tx, partyId) {
+  if (!partyId || !tx || tx.partyId !== partyId) return 0;
+  const amt = Number(tx.amount) || 0;
+  switch (tx.type) {
+    case 'income':
+    case 'maintenance':
+    case 'accessory':
+    case 'purchase':
+      return tx.paymentMethod === 'credit' ? amt : 0;
+    case 'debt_collect':
+    case 'debt_pay':
+      return -amt;
+    default:
+      return 0;
+  }
+}
+
+export function partyMovementsDelta(state, partyId) {
+  return roundMoney((state.transactions || []).reduce((sum, tx) => sum + partyMovementDelta(tx, partyId), 0));
+}
+
+// Correcting a balance he typed wrong. The typed number is the balance he wants to see; the
+// opening amount is worked back from it, so the card stays consistent with its own movements.
+export function setPartyBalance(state, partyId, typedAmount) {
+  const parties = (state.parties || []).map((p) => ({ ...p }));
+  const idx = parties.findIndex((p) => p.id === partyId);
+  if (idx === -1) throw new Error('العميل أو المورد غير موجود');
+  const balance = moneyFromInput(typedAmount);
+  const moved = partyMovementsDelta(state, partyId);
+  parties[idx] = { ...parties[idx], balance, openingBalance: roundMoney(balance - moved), updatedAt: Date.now() };
+  return { ...state, parties };
+}
+
+// What removing a party would mean, before anything is changed.
+export function planPartyRemoval(state, partyId) {
+  const party = (state.parties || []).find((p) => p.id === partyId);
+  if (!party) throw new Error('العميل أو المورد غير موجود');
+  const movements = (state.transactions || []).filter((t) => t.partyId === partyId);
+  const balance = Number(party.balance) || 0;
+  return {
+    partyId,
+    name: party.name,
+    role: party.role,
+    balance,
+    owed: Math.max(0, balance),
+    movementsCount: movements.length,
+    movementsTotal: roundMoney(movements.reduce((sum, t) => sum + (Number(t.amount) || 0), 0)),
+    hasMovements: movements.length > 0,
+    options: movements.length > 0 ? ['archive', 'unassign'] : ['delete']
+  };
+}
+
+// Three honest ways out, and none of them touches money that was already recorded:
+//  - delete:    the party never had movements, so the card simply goes.
+//  - archive:   the card stops appearing in the lists, its movements stay linked to it.
+//  - unassign:  the card goes and the movements stay in the books without a party.
+// Vault balances, profit and the movements themselves are never recalculated here.
+export function removeParty(state, partyId, { mode } = {}) {
+  const plan = planPartyRemoval(state, partyId);
+  const chosen = mode || (plan.hasMovements ? 'archive' : 'delete');
+  if (chosen === 'delete' && plan.hasMovements) {
+    throw new Error('العميل عنده حركات — اختار الأرشفة أو حذف الحركات من غير عميل');
+  }
+  if (chosen === 'archive') {
+    return {
+      ...state,
+      parties: state.parties.map((p) => (p.id === partyId ? { ...p, archived: true, archivedAt: new Date().toISOString() } : p))
+    };
+  }
+  const parties = state.parties.filter((p) => p.id !== partyId);
+  const transactions = chosen === 'unassign'
+    ? state.transactions.map((t) => (t.partyId === partyId ? { ...t, partyId: '', partyName: t.partyName || plan.name, partyUnassigned: true } : t))
+    : state.transactions;
+  return { ...state, parties, transactions };
 }
 
 // --- Repair desk -----------------------------------------------------------

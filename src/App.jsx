@@ -57,7 +57,11 @@ import {
   validateBackupPayload,
   withHawlClock,
   applyVaultRecalculation,
-  planVaultRecalculation
+  planVaultRecalculation,
+  moneyFromInput,
+  removeParty,
+  setPartyBalance,
+  fromMinor
 } from './data/accountingEngine';
 import {
   clearStoredLicense,
@@ -1328,7 +1332,7 @@ export default function App() {
                     <button
                       className="mini-btn"
                       onClick={() => {
-                        commitState((p) => ({ ...p, settings: { ...p.settings, monthlyGoal: Number(goalDraft) || 0 } }));
+                        commitState((p) => ({ ...p, settings: { ...p.settings, monthlyGoal: moneyFromInput(goalDraft) } }));
                         setEditingGoal(false);
                       }}
                     >
@@ -1345,7 +1349,7 @@ export default function App() {
                     <button
                       className="mini-btn"
                       onClick={() => {
-                        setGoalDraft(String(state.settings.monthlyGoal || 25000));
+                        setGoalDraft(String(fromMinor(state.settings.monthlyGoal || 25000)));
                         setEditingGoal(true);
                       }}
                     >
@@ -1657,6 +1661,13 @@ export default function App() {
               notify(`الوردية بقت باسم: ${emp.name} — ${roleLabel(resolveAccessRole(state, emp))}`, 'success');
             }}
             onSaveParty={(party) => commitState((p) => ({ ...p, parties: [party, ...p.parties] }))}
+            onUpdatePartyBalance={(id, amount) => {
+              commitState((p) => setPartyBalance(p, id, amount));
+              notify('تم تعديل الرصيد', 'success');
+            }}
+            onRemoveParty={(id, mode) => {
+              commitState((p) => removeParty(p, id, { mode }));
+            }}
             onSaveEmployee={(emp) => commitState((p) => ({ ...p, employees: [...p.employees, emp] }))}
             canManageUsers={allow('manage_users')}
             canActivateOthers={allow('manage_users')}

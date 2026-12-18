@@ -16,7 +16,7 @@ import {
   AlertTriangle,
   UserCircle2
 } from 'lucide-react';
-import { roleLabel } from '../data/accountingEngine';
+import { fromMinor, moneyFromInput, roleLabel } from '../data/accountingEngine';
 import { verifyPin } from '../utils/users';
 import {
   DEFAULT_DEVELOPER_NAME,
@@ -66,14 +66,15 @@ export default function MoreSettingsView({
   const [switchAsking, setSwitchAsking] = useState(false);
   const [switchError, setSwitchError] = useState('');
   const [currency, setCurrency] = useState(state.settings.currency || 'ج.م');
-  const [monthlyGoal, setMonthlyGoal] = useState(String(state.settings.monthlyGoal || 25000));
+  // The shop reads and types pounds; the books hold piastres.
+  const [monthlyGoal, setMonthlyGoal] = useState(String(fromMinor(state.settings.monthlyGoal || 25000)));
 
   const handleSaveShop = (e) => {
     e.preventDefault();
     onUpdateSettings({
       shopName: shopName.trim() || 'محلي',
       currency: currency.trim() || 'ج.م',
-      monthlyGoal: Number(monthlyGoal) || 0
+      monthlyGoal: moneyFromInput(monthlyGoal)
     });
     onNotify?.('تم حفظ إعدادات المحل', 'success');
   };

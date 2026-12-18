@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { Wallet, Landmark, Smartphone, Plus, ArrowDownLeft, ArrowUpRight, ArrowLeftRight } from 'lucide-react';
-import { applyVaultRecalculation, formatMoney, planVaultRecalculation, uid } from '../data/accountingEngine';
+import { applyVaultRecalculation, formatMoney, moneyFromInput, planVaultRecalculation, uid } from '../data/accountingEngine';
 import { useAppBack } from '../utils/backNavigation';
 
 export default function VaultsView({ state, onAddVault, onVaultAction, onNotify, onCommit, canRecalculate = false }) {
@@ -46,8 +46,9 @@ export default function VaultsView({ state, onAddVault, onVaultAction, onNotify,
           id: uid('v'),
           name: newName.trim(),
           type: newType,
-          balance: Math.max(0, Number(newOpening) || 0),
-          openingBalance: Math.max(0, Number(newOpening) || 0),
+          // Typed in pounds, stored once as piastres.
+          balance: Math.max(0, moneyFromInput(newOpening)),
+          openingBalance: Math.max(0, moneyFromInput(newOpening)),
           createdAt: new Date().toISOString()
         });
         setNewName('');

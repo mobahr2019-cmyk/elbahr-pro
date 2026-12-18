@@ -46,8 +46,9 @@ export default function TransactionModal({
   const [pickPrice, setPickPrice] = useState('');
 
   const isMultiLine = type === 'accessory' || type === 'purchase';
-  const customers = useMemo(() => state.parties.filter((p) => p.role === 'customer'), [state.parties]);
-  const suppliers = useMemo(() => state.parties.filter((p) => p.role === 'supplier'), [state.parties]);
+  // An archived card keeps its history but cannot be picked for a new movement.
+  const customers = useMemo(() => state.parties.filter((p) => p.role === 'customer' && !p.archived), [state.parties]);
+  const suppliers = useMemo(() => state.parties.filter((p) => p.role === 'supplier' && !p.archived), [state.parties]);
   const selectedVault = state.vaults.find((v) => v.id === vaultId);
   const linesTotal = useMemo(() => lines.reduce((s, l) => s + l.qty * l.unitPrice, 0), [lines]);
 

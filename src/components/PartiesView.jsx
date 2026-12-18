@@ -1,6 +1,15 @@
 import React, { useState } from 'react';
 import { Users, UserCheck, Plus, ArrowDownLeft, ArrowUpRight, Trash2, CheckCircle2 } from 'lucide-react';
-import { formatMoney, resolveAccessRole, roleLabel, uid, USER_ROLES } from '../data/accountingEngine';
+import {
+  formatMoney,
+  fromMinor,
+  moneyFromInput,
+  planPartyRemoval,
+  resolveAccessRole,
+  roleLabel,
+  uid,
+  USER_ROLES
+} from '../data/accountingEngine';
 import { verifyPin } from '../utils/users';
 import { useAppBack } from '../utils/backNavigation';
 
@@ -13,6 +22,8 @@ export default function PartiesView({
   onSaveEmployee,
   onDeleteEmployee,
   onPartyPayment,
+  onUpdatePartyBalance,
+  onRemoveParty,
   onNotify,
   canManageUsers = false,
   onSetUserAccess,
@@ -39,6 +50,11 @@ export default function PartiesView({
   const [payVaultId, setPayVaultId] = useState(state.vaults[0]?.id || '');
   const [payNotes, setPayNotes] = useState('');
   const [error, setError] = useState('');
+  // Correcting a balance he typed wrong, and the way out of a card he made by mistake.
+  const [editBalance, setEditBalance] = useState(null);
+  const [removePlan, setRemovePlan] = useState(null);
+  const [removeMode, setRemoveMode] = useState('archive');
+  const [showArchived, setShowArchived] = useState(false);
   // Which user's access is being edited, and the PIN being typed for him
   const [pinFor, setPinFor] = useState('');
   const [pinValue, setPinValue] = useState('');
@@ -100,10 +116,13 @@ export default function PartiesView({
     return false;
   });
 
-  const customers = state.parties.filter((p) => p.role === 'customer');
-  const suppliers = state.parties.filter((p) => p.role === 'supplier');
-  const totalCustomerDebt = customers.reduce((s, p) => s + Math.max(0, p.balance), 0);
-  const totalSupplierDebt = suppliers.reduce((s, p) => s + Math.max(0, p.balance), 0);
+  const visibleParties = state.parties.filter((p) => showArchived || !p.archived);
+  const archivedCount = state.parties.filter((p) => p.archived).length;
+  const customers = visibleParties.filter((p) => p.role === 'customer');
+  const suppliers = visibleParties.filter((p) => p.role === 'supplier');
+  // Archived cards leave the lists but not the books: what is owed is still owed.
+  const totalCustomerDebt = state.parties.filter((p) => p.role === 'customer').reduce((s, p) => s + Math.max(0, p.balance), 0);
+  const totalSupplierDebt = state.parties.filter((p) => p.role === 'supplier').reduce((s, p) => s + Math.max(0, p.balance), 0);
 
   const selectedParty = state.parties.find((p) => p.id === selectedPartyId);
   const partyTxs = selectedParty
@@ -125,7 +144,8 @@ export default function PartiesView({
       });
       onNotify?.('تم إضافة الموظف بنجاح', 'success');
     } else {
-      const openBal = Number(openingBalance) || 0;
+      // Typed in pounds, stored once as piastres: 100 is 100.00, not 1.00.
+      const openBal = moneyFromInput(openingBalance);
       onSaveParty({
         id: uid('party'),
         role: subTab,
@@ -165,6 +185,31 @@ export default function PartiesView({
       });
       setPayAmount('');
       setPayNotes('');
+    } catch (err) {
+      setError(err.message);
+    }
+  };
+
+  const submitBalanceEdit = (e) => {
+    e.preventDefault();
+    setError('');
+    try {
+      onUpdatePartyBalance?.(selectedParty.id, editBalance);
+      setEditBalance(null);
+      onNotify?.(`تم تعديل رصيد ${selectedParty.name}`, 'success');
+    } catch (err) {
+      setError(err.message);
+    }
+  };
+
+  const confirmRemoval = () => {
+    setError('');
+    try {
+      const mode = removePlan?.hasMovements ? (removeMode || 'archive') : 'delete';
+      onRemoveParty?.(selectedParty.id, mode);
+      setRemovePlan(null);
+      setSelectedPartyId(null);
+      onNotify?.(mode === 'archive' ? 'تم أرشفة العميل — حركاته زي ما هي' : 'تم حذف العميل', 'success');
     } catch (err) {
       setError(err.message);
     }
@@ -263,6 +308,97 @@ export default function PartiesView({
               {formatMoney(selectedParty.balance, cur, hide)}
             </strong>
           </div>
+
+          <div style={{ display: 'flex', gap: 8, marginTop: 10, flexWrap: 'wrap' }}>
+            <button
+              className="mini-btn"
+              onClick={() => {
+                setRemovePlan(null);
+                setError('');
+                setEditBalance(String(fromMinor(selectedParty.balance)));
+              }}
+            >
+              تعديل الرصيد
+            </button>
+            <button
+              className="mini-btn danger"
+              onClick={() => {
+                setEditBalance(null);
+                setError('');
+                setRemoveMode('archive');
+                setRemovePlan(planPartyRemoval(state, selectedParty.id));
+              }}
+            >
+              حذف / أرشفة
+            </button>
+          </div>
+
+          {editBalance !== null && (
+            <form onSubmit={submitBalanceEdit} style={{ marginTop: 10, padding: 10, background: 'var(--surface-2)', borderRadius: 10 }}>
+              <div className="form-group">
+                <label className="form-label">الرصيد الصحيح (بالجنيه)</label>
+                <input
+                  type="number"
+                  step="any"
+                  className="input"
+                  value={editBalance}
+                  onChange={(e) => setEditBalance(e.target.value)}
+                />
+              </div>
+              <p className="text-muted" style={{ fontSize: '0.78rem' }}>
+                اكتب المبلغ زي ما هو بالجنيه: 100 يعني 100 جنيه، و12.75 يعني 12 جنيه و75 قرش. الحركات المسجلة مش هتتغير.
+              </p>
+              {error && <p style={{ color: 'var(--red)', fontSize: '0.82rem', marginBottom: 8 }}>{error}</p>}
+              <div style={{ display: 'flex', gap: 8 }}>
+                <button type="submit" className="mini-btn" style={{ flex: 1, justifyContent: 'center' }}>حفظ الرصيد</button>
+                <button type="button" className="mini-btn" style={{ flex: 1, justifyContent: 'center' }} onClick={() => setEditBalance(null)}>إلغاء</button>
+              </div>
+            </form>
+          )}
+
+          {removePlan && (
+            <div className="card" style={{ marginTop: 10, background: 'var(--surface-2)', borderColor: 'var(--red)' }}>
+              <div className="card-header">
+                <span className="card-title">حذف {removePlan.name}؟</span>
+              </div>
+              {removePlan.hasMovements ? (
+                <>
+                  <p className="text-muted" style={{ fontSize: '0.82rem' }}>
+                    {removePlan.name} عليه {removePlan.movementsCount} حركة بإجمالي {formatMoney(removePlan.movementsTotal, cur, hide)}.
+                    الحركات دي متسجلة في الدفتر ومش هتتمسح.
+                  </p>
+                  <div className="stat-row">
+                    <span className="text-muted">الرصيد الحالي</span>
+                    <strong>{formatMoney(removePlan.balance, cur, hide)}</strong>
+                  </div>
+                  <div className="stat-row">
+                    <span className="text-muted">المطلوب منه/له</span>
+                    <strong>{removePlan.balance === 0 ? 'مفيش' : formatMoney(Math.abs(removePlan.balance), cur, hide)}</strong>
+                  </div>
+                  <label style={{ display: 'flex', gap: 8, alignItems: 'flex-start', margin: '10px 0', fontSize: '0.82rem' }}>
+                    <input type="radio" name="removeMode" checked={removeMode === 'archive'} onChange={() => setRemoveMode('archive')} />
+                    <span>أرشفة (المقترح): يختفي من القوايم، وحركاته ورصيده يفضلوا زي ما هما.</span>
+                  </label>
+                  <label style={{ display: 'flex', gap: 8, alignItems: 'flex-start', margin: '10px 0', fontSize: '0.82rem' }}>
+                    <input type="radio" name="removeMode" checked={removeMode === 'unassign'} onChange={() => setRemoveMode('unassign')} />
+                    <span>حذف نهائي: الكارت يتشال، والحركات تفضل في الدفتر من غير عميل.</span>
+                  </label>
+                </>
+              ) : (
+                <p className="text-muted" style={{ fontSize: '0.82rem' }}>
+                  {removePlan.name} مالوش أي حركات، فالرصيد اللي عليه {formatMoney(removePlan.balance, cur, hide)} مش مرتبط بأي فلوس متسجلة.
+                  لو حذفته هيتشال من الدفتر نهائي ومفيش أي مبلغ هيتغير.
+                </p>
+              )}
+              {error && <p style={{ color: 'var(--red)', fontSize: '0.82rem', marginBottom: 8 }}>{error}</p>}
+              <div style={{ display: 'flex', gap: 8 }}>
+                <button className="mini-btn danger" style={{ flex: 1, justifyContent: 'center' }} onClick={confirmRemoval}>
+                  {removePlan.hasMovements && removeMode === 'archive' ? 'أرشفة' : 'حذف نهائي'}
+                </button>
+                <button className="mini-btn" style={{ flex: 1, justifyContent: 'center' }} onClick={() => setRemovePlan(null)}>إلغاء</button>
+              </div>
+            </div>
+          )}
 
           <form onSubmit={handlePaymentSubmit} style={{ marginTop: 12, paddingTop: 12, borderTop: '1px solid var(--border)' }}>
             <div className="form-row">
@@ -427,6 +563,11 @@ export default function PartiesView({
         </div>
       ) : (
         <div className="tx-list">
+          {archivedCount > 0 && (
+            <button className="mini-btn" style={{ marginBottom: 8 }} onClick={() => setShowArchived((v) => !v)}>
+              {showArchived ? 'إخفاء المؤرشف' : `عرض المؤرشف (${archivedCount})`}
+            </button>
+          )}
           {list.length === 0 ? (
             <div className="empty-state">
               {subTab === 'customer' ? 'مفيش عملاء مسجلين لسه' : 'مفيش موردين مسجلين لسه'}
@@ -439,7 +580,10 @@ export default function PartiesView({
                     {subTab === 'customer' ? <Users size={18} /> : <UserCheck size={18} />}
                   </div>
                   <div>
-                    <div className="tx-title">{p.name}</div>
+                    <div className="tx-title">
+                      {p.name}
+                      {p.archived ? <span className="pill-badge" style={{ marginInlineStart: 6 }}>مؤرشف</span> : null}
+                    </div>
                     <div className="tx-sub">
                       {p.phone && <span>{p.phone}</span>}
                       <span>• افتتاحي: {formatMoney(p.openingBalance, cur, hide)}</span>

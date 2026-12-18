@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { Package, Plus, AlertTriangle, ShoppingCart, PackagePlus, Trash2, Edit3, Search } from 'lucide-react';
-import { formatMoney, uid } from '../data/accountingEngine';
+import { formatMoney, fromMinor, moneyFromInput, uid } from '../data/accountingEngine';
 
 import { useAppBack } from '../utils/backNavigation';
 
@@ -78,8 +78,8 @@ export default function InventoryView({
     setName(p.name);
     setBrand(p.brand || '');
     setCategory(p.category || 'اكسسوارات');
-    setBuyPrice(String(p.buyPrice));
-    setSellPrice(String(p.sellPrice));
+    setBuyPrice(String(fromMinor(p.buyPrice)));
+    setSellPrice(String(fromMinor(p.sellPrice)));
     setQty(String(p.qty));
     setMinQty(String(p.minQty || 3));
     setError('');
@@ -90,8 +90,9 @@ export default function InventoryView({
     e.preventDefault();
     setError('');
     if (!name.trim()) return setError('اكتب اسم الصنف');
-    const bp = Number(buyPrice) || 0;
-    const sp = Number(sellPrice) || 0;
+    // Typed in pounds, stored once as piastres.
+    const bp = moneyFromInput(buyPrice);
+    const sp = moneyFromInput(sellPrice);
     const qVal = Math.max(0, Number(qty) || 0);
     onSaveProduct({
       id: editingProd ? editingProd.id : uid('prod'),

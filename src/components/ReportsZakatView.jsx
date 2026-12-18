@@ -1,6 +1,6 @@
 import React, { useState, useMemo } from 'react';
 import { BarChart3, Lock, Calculator, ChevronRight, ChevronLeft } from 'lucide-react';
-import { computeMonthlyReport, computeZakat, formatMoney } from '../data/accountingEngine';
+import { computeMonthlyReport, computeZakat, formatMoney, fromMinor, moneyFromInput } from '../data/accountingEngine';
 
 export default function ReportsZakatView({
   state,
@@ -22,7 +22,7 @@ export default function ReportsZakatView({
   const selectedMonth = months[monthIdx] || 'all';
   const [subTab, setSubTab] = useState('monthly'); // 'monthly' | 'batches'
   const [selectedBatchId, setSelectedBatchId] = useState(null);
-  const [goldInput, setGoldInput] = useState(String(state.settings.goldPricePerGram || 4100));
+  const [goldInput, setGoldInput] = useState(String(fromMinor(state.settings.goldPricePerGram || 410000)));
 
   const report = useMemo(() => computeMonthlyReport(state, selectedMonth), [state, selectedMonth]);
   const zakat = useMemo(() => computeZakat(state), [state]);
@@ -49,7 +49,7 @@ export default function ReportsZakatView({
               />
               <button
                 className="btn btn-primary"
-                onClick={() => onUpdateGoldPrice(Number(goldInput) || 4100)}
+                onClick={() => onUpdateGoldPrice(moneyFromInput(goldInput) || 410000)}
               >
                 تحديث
               </button>
