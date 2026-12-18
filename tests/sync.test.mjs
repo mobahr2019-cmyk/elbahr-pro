@@ -1617,5 +1617,127 @@ resetWorld();
   check('a record the cloud has never seen still uploads', __mock.docs.get(`shops/${UID}/transactions/tx_only_local`)?.amount === 8000);
 }
 
+
+// ---------------------------------------------------------------- scenario 35
+section('35. a conflict the engine settles itself never reaches the home screen');
+resetWorld();
+{
+  const {
+    enqueueMutations, flushSyncQueue, getSyncQueue, conflictNeedsAttention, conflictsNeedingAttention
+  } = await import('../src/utils/syncEngineV2.js');
+  const OLD_TS = new Date('2026-12-18T02:39:28.000Z').getTime();
+  const BASE = new Date('2026-12-18T02:30:00.000Z').getTime();
+
+  // The engine settles it: two copies, different editors, unrelated bases, one clearly newer.
+  const settledPath = `shops/${UID}/vaults/v_cash_main`;
+  __mock.docs.set(settledPath, {
+    id: 'v_cash_main',
+    balance: 20000,
+    clientUpdatedAt: OLD_TS,
+    updatedAt: OLD_TS,
+    baseUpdatedAt: 0,
+    lastEditorDeviceId: 'DEV_H692',
+    moneyUnit: 'piastres',
+    deleted: false
+  });
+  const NEW_TS = Date.now();
+  enqueueMutations(UID, [
+    {
+      op: 'upsert',
+      col: 'vaults',
+      id: 'v_cash_main',
+      clientUpdatedAt: NEW_TS,
+      payload: {
+        id: 'v_cash_main',
+        balance: 0,
+        updatedAt: NEW_TS,
+        baseUpdatedAt: 0,
+        lastEditorDeviceId: 'DEV_SV27',
+        moneyUnit: 'piastres',
+        deleted: false
+      }
+    }
+  ]);
+  await flushSyncQueue(UID, () => {});
+  const settledLog = getConflicts();
+  check('the newer copy still wins and is written', __mock.docs.get(settledPath)?.balance === 0);
+  check('the quiet log keeps one line for diagnostics', settledLog.length === 1, String(settledLog.length));
+  check('but none of it counts as needing him', conflictsNeedingAttention(settledLog).length === 0, JSON.stringify(settledLog.map((c) => c.id)));
+  check('so the home badge has nothing to show', conflictNeedsAttention(settledLog[0]) === false);
+
+  // The engine cannot settle it: both devices edited the SAME cloud copy.
+  resetWorld();
+  const splitPath = `shops/${UID}/repairs/rep_2`;
+  __mock.docs.set(splitPath, {
+    id: 'rep_2',
+    status: 'ready',
+    quotedPrice: 20000,
+    clientUpdatedAt: OLD_TS,
+    updatedAt: OLD_TS,
+    baseUpdatedAt: BASE,
+    lastEditorDeviceId: 'DEV_H692',
+    moneyUnit: 'piastres',
+    deleted: false
+  });
+  const LOCAL_TS = Date.now();
+  enqueueMutations(UID, [
+    {
+      op: 'upsert',
+      col: 'repairs',
+      id: 'rep_2',
+      clientUpdatedAt: LOCAL_TS,
+      payload: {
+        id: 'rep_2',
+        status: 'delivered',
+        quotedPrice: 25000,
+        updatedAt: LOCAL_TS,
+        baseUpdatedAt: BASE,
+        lastEditorDeviceId: 'DEV_SV27',
+        moneyUnit: 'piastres',
+        deleted: false
+      }
+    }
+  ]);
+  await flushSyncQueue(UID, () => {});
+  const splitLog = getConflicts();
+  check('a genuine divergence is still recorded', splitLog.length === 1, String(splitLog.length));
+  check('and it is the one case that reaches him', conflictsNeedingAttention(splitLog).length === 1, JSON.stringify(splitLog.map((c) => c.id)));
+  check('with both versions kept so he can pick', Boolean(splitLog[0]?.winner && splitLog[0]?.loser));
+
+  // A stale upload is adopted silently: no line at all.
+  resetWorld();
+  const adoptPath = `shops/${UID}/transactions/tx_9`;
+  __mock.docs.set(adoptPath, {
+    id: 'tx_9',
+    amount: 8000,
+    clientUpdatedAt: LOCAL_TS,
+    updatedAt: LOCAL_TS,
+    baseUpdatedAt: BASE,
+    lastEditorDeviceId: 'DEV_SV27',
+    moneyUnit: 'piastres',
+    deleted: false
+  });
+  enqueueMutations(UID, [
+    {
+      op: 'upsert',
+      col: 'transactions',
+      id: 'tx_9',
+      clientUpdatedAt: OLD_TS,
+      payload: {
+        id: 'tx_9',
+        amount: 10000,
+        updatedAt: OLD_TS,
+        baseUpdatedAt: BASE,
+        lastEditorDeviceId: 'DEV_H692',
+        moneyUnit: 'piastres',
+        deleted: false
+      }
+    }
+  ]);
+  await flushSyncQueue(UID, () => {});
+  check('an adopted stale upload writes nothing to the log at all', getConflicts().length === 0, String(getConflicts().length));
+  check('and leaves the queue empty', getSyncQueue(UID).length === 0);
+}
+
 console.log(`\n${failures === 0 ? 'ALL PASS' : `${failures} FAILING`}`);
 process.exitCode = failures === 0 ? 0 : 1;

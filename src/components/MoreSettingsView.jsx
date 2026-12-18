@@ -264,9 +264,9 @@ export default function MoreSettingsView({
           </div>
         ) : null}
         <div className="stat-row">
-          <span className="text-muted">سجل تعارضات المزامنة</span>
+          <span className="text-muted">سجل المزامنة (تشخيص)</span>
           <button type="button" className="mini-btn" onClick={onOpenConflicts}>
-            {conflictsCount > 0 ? `عرض التعارضات (${conflictsCount})` : 'لا توجد تعارضات'}
+            {conflictsCount > 0 ? `عرض السجل (${conflictsCount})` : 'السجل فاضي'}
           </button>
         </div>
         <p style={{ fontSize: '0.79rem', color: 'var(--muted)', margin: '8px 0 12px' }}>

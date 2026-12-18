@@ -136,6 +136,21 @@ export function isPhantomConflict(entry) {
   return recordSignature(entry.winner) === recordSignature(entry.loser);
 }
 
+// Two versions of one record that were both edited from the SAME cloud copy by different
+// devices is the only case the engine cannot settle for the shop: whichever one it keeps,
+// the other device's work disappears, and only a person can say which is right.
+// Everything else it settles itself by age, and that is not the shop's business.
+export function conflictNeedsAttention(entry) {
+  if (!entry || typeof entry !== 'object') return false;
+  const localBase = Number(entry.winner?.baseUpdatedAt || 0);
+  const remoteBase = Number(entry.loser?.baseUpdatedAt || 0);
+  return localBase > 0 && remoteBase > 0 && localBase === remoteBase;
+}
+
+export function conflictsNeedingAttention(list) {
+  return (Array.isArray(list) ? list : []).filter(conflictNeedsAttention);
+}
+
 // One rule for "when was this record written", used everywhere a record's age is
 // compared: the client stamp wins, the server stamp is the fallback. Mixing the two
 // orders made a normal edit from another device look concurrent.

@@ -75,6 +75,8 @@ import {
   onCloudAuthChange
 } from './utils/firebaseSync';
 import {
+  conflictNeedsAttention,
+  conflictsNeedingAttention,
   dismissConflictEntry,
   enqueueMutations,
   extractRecordMutations,
@@ -811,20 +813,25 @@ export default function App() {
             <div className="modal-head">
               <h3 style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                 <AlertTriangle size={19} color="var(--primary)" />
-                سجل تعارضات المزامنة ({conflicts.length})
+                سجل المزامنة ({conflicts.length})
               </h3>
               <button className="icon-square-btn" onClick={() => setShowConflictsModal(false)}>
                 <X size={17} />
               </button>
             </div>
             {conflicts.length === 0 ? (
-              <div className="empty-state">لا توجد تعارضات مسجلة حالياً</div>
+              <div className="empty-state">مفيش حاجة مسجلة في السجل</div>
             ) : (
               <div className="tx-list" style={{ maxHeight: '60vh', overflowY: 'auto' }}>
                 {conflicts.map((c) => (
                   <div key={c.id} className="card" style={{ background: 'var(--surface-2)', padding: 12, marginBottom: 8 }}>
                     <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 6, fontSize: '0.82rem' }}>
-                      <strong className="text-gold">{c.col} • {c.winner?.title || c.winner?.name || c.recordId}</strong>
+                      <strong className="text-gold">
+                        {c.col} • {c.winner?.title || c.winner?.name || c.recordId}
+                        <span className="text-muted" style={{ fontWeight: 400 }}>
+                          {' '}— {conflictNeedsAttention(c) ? 'محتاج قرارك' : 'اتصلح تلقائياً (الأحدث اتسجل)'}
+                        </span>
+                      </strong>
                       <span className="text-muted">{formatDateTimeAr(c.detectedAt)}</span>
                     </div>
                     <div className="stat-row" style={{ padding: '4px 0', fontSize: '0.8rem' }}>
@@ -1192,14 +1199,14 @@ export default function App() {
               <span className="pill-badge">
                 <Cloud size={12} /> {syncStatus.label}
               </span>
-              {conflicts.length > 0 && (
+              {conflictsNeedingAttention(conflicts).length > 0 && (
                 <button
                   type="button"
                   className="pill-badge red"
-                  style={{ cursor: 'pointer' }}
+                  style={{ cursor: 'pointer', whiteSpace: 'nowrap' }}
                   onClick={() => setShowConflictsModal(true)}
                 >
-                  <AlertTriangle size={12} /> تعارضات ({conflicts.length})
+                  <AlertTriangle size={12} /> تعديلين متعارضين على نفس السجل — اضغط للمراجعة
                 </button>
               )}
             </div>
@@ -1999,20 +2006,25 @@ export default function App() {
             <div className="modal-head">
               <h3 style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                 <AlertTriangle size={19} color="var(--primary)" />
-                سجل تعارضات المزامنة ({conflicts.length})
+                سجل المزامنة ({conflicts.length})
               </h3>
               <button className="icon-square-btn" onClick={() => setShowConflictsModal(false)}>
                 <X size={17} />
               </button>
             </div>
             {conflicts.length === 0 ? (
-              <div className="empty-state">لا توجد تعارضات مسجلة حالياً</div>
+              <div className="empty-state">مفيش حاجة مسجلة في السجل</div>
             ) : (
               <div className="tx-list" style={{ maxHeight: '60vh', overflowY: 'auto' }}>
                 {conflicts.map((c) => (
                   <div key={c.id} className="card" style={{ background: 'var(--surface-2)', padding: 12, marginBottom: 8 }}>
                     <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 6, fontSize: '0.82rem' }}>
-                      <strong className="text-gold">{c.col} • {c.winner?.title || c.winner?.name || c.recordId}</strong>
+                      <strong className="text-gold">
+                        {c.col} • {c.winner?.title || c.winner?.name || c.recordId}
+                        <span className="text-muted" style={{ fontWeight: 400 }}>
+                          {' '}— {conflictNeedsAttention(c) ? 'محتاج قرارك' : 'اتصلح تلقائياً (الأحدث اتسجل)'}
+                        </span>
+                      </strong>
                       <span className="text-muted">{formatDateTimeAr(c.detectedAt)}</span>
                     </div>
                     <div className="stat-row" style={{ padding: '4px 0', fontSize: '0.8rem' }}>
