@@ -38,6 +38,12 @@ const CONFLICTS_KEY = 'hesabati_sync_conflicts_v2';
 const SEQ_KEY = 'hesabati_sync_seq_v2';
 const BATCH_CHUNK_SIZE = 400; // Safe below Firestore's 500-op writeBatch limit
 
+// An explicit upload means "this device's books win": records the cloud holds that this
+// device does not have are tombstoned, so a stale copy on another phone cannot come back.
+// These two are never removed that way - a device that simply does not know about a
+// colleague's card, or a vault created elsewhere, must not delete it.
+const UPLOAD_MERGE_ONLY_COLLECTIONS = new Set(['employees', 'vaults']);
+
 let activeUnsubs = [];
 let activeSubscribedUid = null;
 let flushingPromise = null;
@@ -830,6 +836,36 @@ export async function uploadLocalStateToV2(uid, localState, onStatus) {
         }
       });
     }
+  }
+
+  // Tombstone what the cloud has and this device does not, so an explicit upload cannot be
+  // undone by a stale copy on another phone.
+  for (const col of SYNC_COLLECTIONS) {
+    if (UPLOAD_MERGE_ONLY_COLLECTIONS.has(col)) continue;
+    const list = Array.isArray(localState?.[col]) ? localState[col] : [];
+    const localIds = new Set(list.map((item) => item?.id).filter(Boolean));
+    let snap;
+    try {
+      snap = await getDocs(collection(db, 'shops', uid, col));
+    } catch {
+      continue; // offline: the next sync pass will reconcile
+    }
+    snap.forEach((docSnap) => {
+      const data = docSnap.data() || {};
+      if (localIds.has(docSnap.id) || data.deleted === true) return;
+      ops.push({
+        ref: doc(db, 'shops', uid, col, docSnap.id),
+        data: {
+          ...data,
+          id: docSnap.id,
+          deleted: true,
+          moneyUnit: MONEY_UNIT,
+          updatedAt: serverTimestamp(),
+          clientUpdatedAt: now,
+          lastEditorDeviceId: deviceId
+        }
+      });
+    });
   }
 
   onStatus?.({ state: 'connecting', label: `جاري رفع ${ops.length} سجل للسحابة...` });

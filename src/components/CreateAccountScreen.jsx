@@ -108,6 +108,23 @@ export default function CreateAccountScreen({
           </div>
         )}
 
+        {localHasData && !existingState?.account?.uid ? (
+          <div
+            style={{
+              background: 'var(--gold-bg)',
+              border: '1px solid var(--border-accent)',
+              borderRadius: 11,
+              padding: '8px 11px',
+              fontSize: '0.8rem',
+              fontWeight: 700,
+              marginBottom: 12
+            }}
+          >
+            الجهاز ده ما اتزامنش مع السحابة قبل كده. أي حذف اتعمل عليه قبل ما تدخل بحساب مش موجود في السحابة،
+            وأي حاجة متسجلة على جهاز تاني في نفس الحساب هتتشال لما ترفع بيانات الجهاز ده.
+          </div>
+        ) : null}
+
         <div className="tab-strip">
           <button type="button" className={mode === 'register' ? 'active' : ''} onClick={() => { setMode('register'); setError(''); }}>
             <UserPlus size={14} style={{ verticalAlign: 'middle', marginLeft: 5 }} />

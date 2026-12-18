@@ -1184,5 +1184,49 @@ resetWorld();
   check('a collected maintenance movement is accepted', collected.transactions.length === state.transactions.length + 1);
 }
 
+// ---------------------------------------------------------------- scenario 27
+section('27. an explicit upload tombstones stale copies, but never a colleague card');
+resetWorld();
+{
+  const { uploadLocalStateToV2 } = await import('../src/utils/syncEngineV2.js');
+  const { createInitialState } = await import('../src/data/accountingEngine.js');
+
+  // The cloud already holds: an old movement, a colleague's employee card, a vault.
+  __mock.docs.set(`shops/${UID}/transactions/tx_stale`, {
+    id: 'tx_stale', type: 'income', title: 'حركة قديمة', amount: 20000, createdAt: '2026-12-18T10:00:00.000Z',
+    clientUpdatedAt: Date.now() - 5000, deleted: false, moneyUnit: 'piastres'
+  });
+  __mock.docs.set(`shops/${UID}/employees/emp_habiba`, {
+    id: 'emp_habiba', name: 'حبيبة', accessRole: 'seller', active: true, pinHash: 'h', pinSalt: 's',
+    clientUpdatedAt: Date.now() - 5000, deleted: false
+  });
+  __mock.docs.set(`shops/${UID}/vaults/v_cash_main`, {
+    id: 'v_cash_main', name: 'خزنة المحل الرئيسية', type: 'cash', balance: 0, clientUpdatedAt: Date.now() - 5000, deleted: false
+  });
+
+  // This device knows nothing of that movement or of her card.
+  const local = {
+    ...createInitialState(),
+    transactions: [{ id: 'tx_mine', type: 'income', title: 'حركة جهازي', amount: 5000, createdAt: '2026-12-18T12:00:00.000Z', updatedAt: Date.now() }]
+  };
+  await uploadLocalStateToV2(UID, local, () => {});
+
+  const stale = __mock.docs.get(`shops/${UID}/transactions/tx_stale`);
+  check('the stale cloud movement is tombstoned by an explicit upload', stale?.deleted === true, JSON.stringify(stale?.deleted));
+  const mine = __mock.docs.get(`shops/${UID}/transactions/tx_mine`);
+  check('the uploading device keeps its own movement', mine?.deleted === false && mine?.id === 'tx_mine', JSON.stringify(mine?.deleted));
+  const habiba = __mock.docs.get(`shops/${UID}/employees/emp_habiba`);
+  check('a colleague card the device does not have is NOT removed', Boolean(habiba) && habiba.deleted !== true, JSON.stringify(habiba?.deleted));
+  check('her card still carries her name and PIN', habiba?.name === 'حبيبة' && Boolean(habiba?.pinHash));
+  const vault = __mock.docs.get(`shops/${UID}/vaults/v_cash_main`);
+  check('a vault the device does not have is NOT removed', Boolean(vault) && vault.deleted !== true, JSON.stringify(vault?.deleted));
+
+  // A fresh upload into an empty account tombstones nothing.
+  const emptyUid = 'uid_fresh_shop';
+  await uploadLocalStateToV2(emptyUid, local, () => {});
+  const tombstoned = [...__mock.docs.entries()].filter(([path, data]) => path.startsWith(`shops/${emptyUid}/`) && data?.deleted === true);
+  check('a fresh upload into an empty account writes no tombstones', tombstoned.length === 0, String(tombstoned.length));
+}
+
 console.log(`\n${failures === 0 ? 'ALL PASS' : `${failures} FAILING`}`);
 process.exitCode = failures === 0 ? 0 : 1;
