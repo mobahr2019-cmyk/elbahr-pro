@@ -56,6 +56,7 @@ import {
   planTransactionDeletion,
   validateBackupPayload,
   withHawlClock,
+  applyThemeDefault,
   applyVaultRecalculation,
   planVaultRecalculation,
   moneyFromInput,
@@ -113,7 +114,7 @@ import PartiesView from './components/PartiesView';
 import ReportsZakatView from './components/ReportsZakatView';
 import MoreSettingsView from './components/MoreSettingsView';
 
-const THEME_ORDER = ['dark-gold', 'dark-emerald', 'dark-ocean', 'light-clean'];
+const THEME_ORDER = ['light-clean', 'dark-gold', 'dark-emerald', 'dark-ocean'];
 const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
 
 function formatDateTimeAr(ts) {
@@ -134,7 +135,7 @@ function formatDateTimeAr(ts) {
 export default function App() {
   const [licenseStatus, setLicenseStatus] = useState(() => getStoredLicenseStatus());
 
-  const [state, setState] = useState(() => loadState());
+  const [state, setState] = useState(() => applyThemeDefault(loadState()));
   const stateRef = useRef(state);
   stateRef.current = state;
 
@@ -186,9 +187,17 @@ export default function App() {
     setTimeout(() => setToast((cur) => (cur?.msg === msg ? null : cur)), 3200);
   };
 
+  // A state that arrived from the cloud still opens light unless a theme was chosen.
+  useEffect(() => {
+    setState((prev) => {
+      const next = applyThemeDefault(prev);
+      return next === prev ? prev : next;
+    });
+  }, []);
+
   // Apply theme to document
   useEffect(() => {
-    document.documentElement.setAttribute('data-theme', state.settings.theme || 'dark-gold');
+    document.documentElement.setAttribute('data-theme', state.settings.theme || 'light-clean');
   }, [state.settings.theme]);
 
   // Re-evaluate the cached licence every 30s (so expiry lands without a reload), and
@@ -965,9 +974,10 @@ export default function App() {
   }).format(new Date());
 
   const cycleTheme = () => {
-    const idx = THEME_ORDER.indexOf(state.settings.theme || 'dark-gold');
+    const idx = THEME_ORDER.indexOf(state.settings.theme || 'light-clean');
     const next = THEME_ORDER[(idx + 1) % THEME_ORDER.length];
-    commitState((prev) => ({ ...prev, settings: { ...prev.settings, theme: next } }));
+    // Picking one is a choice: it survives the default changing later.
+    commitState((prev) => ({ ...prev, settings: { ...prev.settings, theme: next, themeChosen: true } }));
   };
 
   const handleSaveTx = (payload) => {

@@ -228,7 +228,9 @@ export function createInitialState() {
       shopName: 'محلي',
       ownerTitle: 'البحر برو',
       currency: 'ج.م',
-      theme: 'dark-gold', // 'dark-gold' | 'dark-emerald' | 'dark-ocean' | 'light-clean'
+      // The shop opens light unless someone has deliberately picked another theme.
+      theme: 'light-clean', // 'light-clean' | 'dark-gold' | 'dark-emerald' | 'dark-ocean'
+      themeChosen: false,
       hideAmounts: false,
       monthlyGoal: 25000,
       goldPricePerGram: 4100,
@@ -249,6 +251,16 @@ export function createInitialState() {
     batches: [],
     repairs: []
   };
+}
+
+// The shop used to open dark by default. A device that never actually picked a theme should
+// follow the new default once, and keep whatever it picks afterwards.
+export function applyThemeDefault(state) {
+  if (!state || typeof state !== 'object') return state;
+  const settings = state.settings || {};
+  if (settings.themeChosen === true) return state;
+  if (settings.theme && settings.theme !== 'dark-gold') return state;
+  return { ...state, settings: { ...settings, theme: 'light-clean' } };
 }
 
 export function loadState() {

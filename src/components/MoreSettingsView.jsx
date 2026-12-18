@@ -28,10 +28,10 @@ import {
 } from '../utils/licensing';
 
 const THEMES = [
-  { id: 'dark-gold', name: 'داكن ذهبي (الأساسي)', swatch: '#F5A65B' },
+  { id: 'light-clean', name: 'فاتح نظيف (الأساسي)', swatch: '#D97706' },
+  { id: 'dark-gold', name: 'داكن ذهبي', swatch: '#F5A65B' },
   { id: 'dark-emerald', name: 'داكن زمردي', swatch: '#34D399' },
-  { id: 'dark-ocean', name: 'داكن أزرق', swatch: '#38BDF8' },
-  { id: 'light-clean', name: 'فاتح نظيف', swatch: '#D97706' }
+  { id: 'dark-ocean', name: 'داكن أزرق', swatch: '#38BDF8' }
 ];
 
 export default function MoreSettingsView({
@@ -378,7 +378,7 @@ export default function MoreSettingsView({
               key={t.id}
               className={`chip-btn ${state.settings.theme === t.id ? 'active' : ''}`}
               style={{ justifyContent: 'flex-start', padding: '10px 12px', borderRadius: 12 }}
-              onClick={() => onUpdateSettings({ theme: t.id })}
+              onClick={() => onUpdateSettings({ theme: t.id, themeChosen: true })}
             >
               <span style={{ width: 14, height: 14, borderRadius: 99, background: t.swatch, display: 'inline-block' }} />
               {t.name}
