@@ -1502,5 +1502,120 @@ resetWorld();
   check('switching clears the remembered user', getSessionUserId() === '');
 }
 
+
+// ---------------------------------------------------------------- scenario 34
+section('34. a stale upload never lands on top of a newer cloud copy');
+resetWorld();
+{
+  const { enqueueMutations, flushSyncQueue, getSyncQueue } = await import('../src/utils/syncEngineV2.js');
+  const CLOUD_TS = new Date('2026-12-18T14:48:56.000Z').getTime();
+  const STALE_TS = new Date('2026-12-18T02:39:28.000Z').getTime();
+
+  // The other phone queued this ticket at 04:39 and only got online hours later; by then
+  // his phone had already cancelled it. The stale copy must not come back.
+  const ticketPath = `shops/${UID}/repairs/rep_1`;
+  __mock.docs.set(ticketPath, {
+    id: 'rep_1',
+    status: 'canceled',
+    settledAmount: 0,
+    settlementTxId: '',
+    clientUpdatedAt: CLOUD_TS,
+    updatedAt: CLOUD_TS,
+    baseUpdatedAt: 0,
+    lastEditorDeviceId: 'DEV_SV27',
+    moneyUnit: 'piastres',
+    deleted: false
+  });
+  enqueueMutations(UID, [
+    {
+      op: 'upsert',
+      col: 'repairs',
+      id: 'rep_1',
+      clientUpdatedAt: STALE_TS,
+      payload: {
+        id: 'rep_1',
+        status: 'delivered',
+        settledAmount: 20000,
+        settlementTxId: 'tx_old',
+        updatedAt: STALE_TS,
+        baseUpdatedAt: 0,
+        lastEditorDeviceId: 'DEV_H692',
+        moneyUnit: 'piastres',
+        deleted: false
+      }
+    }
+  ]);
+
+  const adopted = [];
+  const staleResult = await flushSyncQueue(UID, () => {}, {
+    onRemoteNewerWins: (col, id, record) => adopted.push({ col, id, record })
+  });
+
+  const survivingTicket = __mock.docs.get(ticketPath);
+  check('the newer cloud copy survives the stale upload', survivingTicket?.status === 'canceled', String(survivingTicket?.status));
+  check('the stale copy was never written', __mock.writesTo(ticketPath) === 0, String(__mock.writesTo(ticketPath)));
+  check('and the money it claimed is not back in the cloud', survivingTicket?.settledAmount === 0, String(survivingTicket?.settledAmount));
+  check('the device adopts the cloud version instead', adopted.length === 1 && adopted[0].record.status === 'canceled', JSON.stringify(adopted.map((a) => a.record?.status)));
+  check('it is adopted against the right record', adopted[0]?.col === 'repairs' && adopted[0]?.id === 'rep_1');
+  check('nothing is logged as a conflict, because nothing was in contest', getConflicts().length === 0, JSON.stringify(getConflicts()));
+  check('the stale item is off the queue', getSyncQueue(UID).length === 0, String(getSyncQueue(UID).length));
+  check('and the flush says what it adopted', staleResult.adopted === 1, String(staleResult.adopted));
+
+  // The other direction: a genuinely newer local record still overwrites.
+  resetWorld();
+  const vaultPath = `shops/${UID}/vaults/v_cash_main`;
+  __mock.docs.set(vaultPath, {
+    id: 'v_cash_main',
+    balance: 20000,
+    clientUpdatedAt: STALE_TS,
+    updatedAt: STALE_TS,
+    baseUpdatedAt: 0,
+    lastEditorDeviceId: 'DEV_H692',
+    moneyUnit: 'piastres',
+    deleted: false
+  });
+  const NEW_TS = Date.now();
+  enqueueMutations(UID, [
+    {
+      op: 'upsert',
+      col: 'vaults',
+      id: 'v_cash_main',
+      clientUpdatedAt: NEW_TS,
+      payload: {
+        id: 'v_cash_main',
+        balance: 0,
+        updatedAt: NEW_TS,
+        baseUpdatedAt: STALE_TS,
+        lastEditorDeviceId: 'DEV_SV27',
+        moneyUnit: 'piastres',
+        deleted: false
+      }
+    }
+  ]);
+  const adoptedNewer = [];
+  const newerResult = await flushSyncQueue(UID, () => {}, {
+    onRemoteNewerWins: (col, id, record) => adoptedNewer.push({ col, id, record })
+  });
+  const overwrittenVault = __mock.docs.get(vaultPath);
+  check('a genuinely newer local record does overwrite', overwrittenVault?.balance === 0, String(overwrittenVault?.balance));
+  check('it was written exactly once', __mock.writesTo(vaultPath) === 1, String(__mock.writesTo(vaultPath)));
+  check('nothing was adopted in that direction', adoptedNewer.length === 0 && newerResult.adopted === 0);
+  check('and that record left the queue too', getSyncQueue(UID).length === 0);
+
+  // A record that exists only on this device still uploads normally.
+  resetWorld();
+  enqueueMutations(UID, [
+    {
+      op: 'upsert',
+      col: 'transactions',
+      id: 'tx_only_local',
+      clientUpdatedAt: Date.now(),
+      payload: { id: 'tx_only_local', type: 'income', amount: 8000, deleted: false, baseUpdatedAt: 0, moneyUnit: 'piastres' }
+    }
+  ]);
+  await flushSyncQueue(UID, () => {});
+  check('a record the cloud has never seen still uploads', __mock.docs.get(`shops/${UID}/transactions/tx_only_local`)?.amount === 8000);
+}
+
 console.log(`\n${failures === 0 ? 'ALL PASS' : `${failures} FAILING`}`);
 process.exitCode = failures === 0 ? 0 : 1;

@@ -167,6 +167,22 @@ function writeSyncDiag(patch) {
   }
 }
 
+// A queued record that arrives after the cloud already moved on is not an error and not a
+// conflict: it is simply out of date. It is dropped quietly, with a line in the diagnostics
+// so the shop can still see that it happened.
+function noteStaleUpload(col, id, remoteTs, localTs) {
+  try {
+    const diag = readSyncDiag();
+    writeSyncDiag({
+      lastStaleAt: Date.now(),
+      staleSkips: Number(diag.staleSkips || 0) + 1,
+      lastStaleRecord: `${col}/${id}`
+    });
+  } catch {
+    /* diagnostics are best-effort */
+  }
+}
+
 // A record the server refuses outright is set aside, with its reason, instead of holding
 // every later write hostage. Nothing is thrown away: the record sits here for a retry.
 export function getFailedSyncItems() {
@@ -642,6 +658,7 @@ export async function flushSyncQueue(uid, onStatus, options = {}) {
     }
 
     let flushed = 0;
+    let adopted = 0;
     const detectedConflicts = [];
     onStatus?.({ state: 'connecting', label: `جاري رفع ${items.length} تعديل...` });
 
@@ -663,9 +680,13 @@ export async function flushSyncQueue(uid, onStatus, options = {}) {
 
           const ref = doc(db, 'shops', uid, item.col, item.id);
 
-          // Pre-write check for edits (baseUpdatedAt > 0): enforce remote Delete-Wins & LWW Conflict Archiving!
-          // Brand-new client-generated IDs (baseUpdatedAt === 0) skip the extra getDoc RTT for 2x faster offline flush.
-          if (item.op === 'upsert' && Number(item.payload?.baseUpdatedAt || 0) > 0) {
+          // Every write is checked against the cloud copy first. A queued record can wait
+          // for hours on a phone that was offline, and by the time it flushes the cloud may
+          // already hold a newer version written elsewhere. A record only lands on top of
+          // the cloud when it is genuinely newer; otherwise the cloud copy survives, this
+          // device takes it, and nothing is logged as a conflict - there was no contest,
+          // one side was simply out of date.
+          if (item.op === 'upsert') {
             const existingSnap = await getDoc(ref);
             if (existingSnap.exists()) {
               const remote = existingSnap.data({ serverTimestamps: 'estimate' });
@@ -680,7 +701,20 @@ export async function flushSyncQueue(uid, onStatus, options = {}) {
                 continue;
               }
 
-              // Check concurrent multi-device conflict on same record ID
+              const differs = recordsDiffer(remote, item.payload);
+
+              // The cloud holds something newer than this queued copy: write nothing, keep
+              // the cloud version, and adopt it here.
+              if (differs && remoteTs > localTs) {
+                noteStaleUpload(item.col, item.id, remoteTs, localTs);
+                removeQueuedItem(item.queueKey);
+                adopted += 1;
+                options.onRemoteNewerWins?.(item.col, item.id, { ...remote, id: item.id, updatedAt: remoteTs });
+                continue;
+              }
+
+              // This device is genuinely newer (or the same age). A concurrent edit from
+              // another device is archived before it is overwritten.
               const differentDevice = Boolean(
                 remote.lastEditorDeviceId &&
                 item.payload?.lastEditorDeviceId &&
@@ -690,42 +724,21 @@ export async function flushSyncQueue(uid, onStatus, options = {}) {
                 Number(item.payload?.baseUpdatedAt || 0) !== remoteTs &&
                 Number(remote.baseUpdatedAt || 0) !== localTs;
 
-              if (differentDevice && neitherBasedOnOther && recordsDiffer(remote, item.payload)) {
-                if (remoteTs > localTs) {
-                  // Remote edit is NEWER -> Remote wins, archive older local edit in Conflict Log, skip overwrite!
-                  const conflict = {
-                    id: `conf_${item.col}_${item.id}_${remoteTs}_${localTs}`,
-                    col: item.col,
-                    recordId: item.id,
-                    detectedAt: new Date().toISOString(),
-                    winnerSide: 'remote',
-                    winnerUpdatedAt: remoteTs,
-                    loserUpdatedAt: localTs,
-                    winner: { ...remote, id: item.id, updatedAt: remoteTs, deleted: false },
-                    loser: { ...item.payload, id: item.id, updatedAt: localTs, deleted: false }
-                  };
-                  addConflictEntry(conflict, uid);
-                  detectedConflicts.push(conflict);
-                  options.onConflict?.(conflict);
-                  removeQueuedItem(item.queueKey);
-                  continue;
-                } else {
-                  // Local edit is NEWER -> Local wins, archive older remote edit in Conflict Log before writing!
-                  const conflict = {
-                    id: `conf_${item.col}_${item.id}_${localTs}_${remoteTs}`,
-                    col: item.col,
-                    recordId: item.id,
-                    detectedAt: new Date().toISOString(),
-                    winnerSide: 'local',
-                    winnerUpdatedAt: localTs,
-                    loserUpdatedAt: remoteTs,
-                    winner: { ...item.payload, id: item.id, updatedAt: localTs, deleted: false },
-                    loser: { ...remote, id: item.id, updatedAt: remoteTs, deleted: false }
-                  };
-                  addConflictEntry(conflict, uid);
-                  detectedConflicts.push(conflict);
-                  options.onConflict?.(conflict);
-                }
+              if (differs && remoteTs <= localTs && differentDevice && neitherBasedOnOther) {
+                const conflict = {
+                  id: `conf_${item.col}_${item.id}_${localTs}_${remoteTs}`,
+                  col: item.col,
+                  recordId: item.id,
+                  detectedAt: new Date().toISOString(),
+                  winnerSide: 'local',
+                  winnerUpdatedAt: localTs,
+                  loserUpdatedAt: remoteTs,
+                  winner: { ...item.payload, id: item.id, updatedAt: localTs, deleted: false },
+                  loser: { ...remote, id: item.id, updatedAt: remoteTs, deleted: false }
+                };
+                addConflictEntry(conflict, uid);
+                detectedConflicts.push(conflict);
+                options.onConflict?.(conflict);
               }
             }
           }
@@ -773,7 +786,7 @@ export async function flushSyncQueue(uid, onStatus, options = {}) {
         const remaining = getSyncQueue(uid).length;
         writeSyncDiag({ lastErrorAt: Date.now(), lastError: reason, pending: remaining });
         onStatus?.({ state: 'error', label: `محفوظ محلياً (${remaining} بالانتظار)` });
-        return { flushed, remaining, conflicts: detectedConflicts, error: err };
+        return { flushed, adopted, remaining, conflicts: detectedConflicts, error: err };
       }
     }
 
@@ -785,7 +798,7 @@ export async function flushSyncQueue(uid, onStatus, options = {}) {
     } else {
       onStatus?.({ state: 'offline', label: `محفوظ محلياً (${remaining} بالانتظار)` });
     }
-    return { flushed, remaining, conflicts: detectedConflicts };
+    return { flushed, adopted, remaining, conflicts: detectedConflicts };
   })();
 
   try {

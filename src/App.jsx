@@ -256,6 +256,18 @@ export default function App() {
           try { localStorage.setItem(STORAGE_KEY, JSON.stringify(next)); } catch { /* ignore */ }
           return next;
         });
+      },
+      // A queued edit that reached the cloud too late: the cloud version is the truth and
+      // this device takes it, without a conflict entry and without a write of its own.
+      onRemoteNewerWins: (col, id, record) => {
+        setState((local) => {
+          const curArr = Array.isArray(local[col]) ? local[col] : [];
+          const index = curArr.findIndex((r) => r.id === id);
+          const nextArr = index === -1 ? [...curArr, record] : curArr.map((r, i) => (i === index ? { ...record } : r));
+          const next = { ...local, [col]: nextArr };
+          try { localStorage.setItem(STORAGE_KEY, JSON.stringify(next)); } catch { /* ignore */ }
+          return next;
+        });
       }
     });
     refreshQueueCount(uid);
