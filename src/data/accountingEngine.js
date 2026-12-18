@@ -556,6 +556,12 @@ export function addTransaction(state, payload) {
   if (!Number.isFinite(amt) || amt <= 0) {
     throw new Error('المبلغ لازم يكون رقم أكبر من صفر');
   }
+  // A maintenance movement in the ledger means the money was collected: it moves the
+  // vault the moment it is saved. A device that is only received or only ready is a
+  // ticket in the repair desk, which posts nothing until it is actually handed over.
+  if (payload.type === 'maintenance' && (payload.maintenanceStatus || 'done') !== 'delivered') {
+    throw new Error('حركة الصيانة في الدفتر معناها إن الفلوس اتحصلت. الجهاز اللي لسه ما اتسلمش بيتسجل تذكرة في ورشة الصيانة، والفلوس بتتسجل وقت التسليم.');
+  }
 
   const dateKey = payload.dateKey || todayDateKey();
   const tx = {

@@ -23,7 +23,7 @@ export default function TransactionModal({
   const [deviceModel, setDeviceModel] = useState(editTx?.deviceModel || '');
   const [fault, setFault] = useState(editTx?.fault || '');
   const [partsCost, setPartsCost] = useState(editTx?.partsCost ? String(fromMinor(editTx.partsCost)) : '');
-  const [maintenanceStatus, setMaintenanceStatus] = useState(editTx?.maintenanceStatus || 'done');
+  const [maintenanceStatus, setMaintenanceStatus] = useState(editTx?.maintenanceStatus || 'delivered');
   const [employeeId, setEmployeeId] = useState(editTx?.employeeId || activeEmployeeId || state.employees[0]?.id || '');
   const [dateKey, setDateKey] = useState(editTx?.dateKey || todayDateKey());
   const [notes, setNotes] = useState(editTx?.notes || '');
@@ -203,11 +203,11 @@ export default function TransactionModal({
               <div className="form-group" style={{ marginBottom: 0 }}>
                 <label className="form-label">حالة الصيانة</label>
                 <select className="select" value={maintenanceStatus} onChange={(e) => setMaintenanceStatus(e.target.value)}>
-                  <option value="pending">استلام جهاز (قيد الفحص)</option>
-                  <option value="in_progress">جاري الصيانة</option>
-                  <option value="done">جاهز للتسليم</option>
-                  <option value="delivered">تم التسليم والتحصيل</option>
+                  <option value="delivered">تم التسليم والتحصيل (الفلوس اتقبضت)</option>
                 </select>
+                <p className="text-muted" style={{ fontSize: '0.75rem', margin: '4px 0 0' }}>
+                  الحركة هنا بتزوّد الخزنة على طول. لو الجهاز لسه ما اتسلمش، سجّله تذكرة في ورشة الصيانة — التذكرة مش بتحرك فلوس لحد ما تسلّم.
+                </p>
               </div>
             </div>
           )}

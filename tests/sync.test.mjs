@@ -924,7 +924,7 @@ resetWorld();
   check('issuing the same receipt twice keeps the same number', again.transactions.find((t) => t.id === firstSale.id).receiptNumber === 1);
   check('the second issue changes nothing', again === state || again.transactions.length === state.transactions.length);
 
-  state = addTransaction(state, { type: 'maintenance', title: 'صيانة شاشة', amount: 300, partsCost: 120, paymentMethod: 'cash' });
+  state = addTransaction(state, { type: 'maintenance', title: 'صيانة شاشة', amount: 300, partsCost: 120, maintenanceStatus: 'delivered', paymentMethod: 'cash' });
   const repairTx = state.transactions[0];
   state = issueReceipt(state, repairTx.id);
   check('the next receipt takes the next number', state.transactions.find((t) => t.id === repairTx.id).receiptNumber === 2);
@@ -1137,6 +1137,51 @@ resetWorld();
   try { setEmployeeAccess(locked, 'emp_owner', { accessRole: 'seller' }, 'owner'); } catch { lastOwnerThrew = true; }
   check('the last owner still cannot be demoted, PIN or no PIN', lastOwnerThrew === true);
   check('the owner role is still the owner role', resolveAccessRole(locked, owner) === 'owner');
+}
+
+// ---------------------------------------------------------------- scenario 26
+section('26. ready is not money: only a delivered device moves the vault');
+resetWorld();
+{
+  const { createRepair, setRepairStatus, deliverRepair, addTransaction } = await import('../src/data/accountingEngine.js');
+  let state = {
+    ...createInitialState(),
+    products: [{ id: 'pr1', name: 'شاشة', qty: 5, buyPrice: 3000, sellPrice: 6000, createdAt: new Date().toISOString() }]
+  };
+  const vault = state.vaults[0].id;
+  const balance = () => state.vaults.find((v) => v.id === vault).balance;
+
+  state = createRepair(state, { customerPhone: '01000000000', device: 'Samsung A52', quotedPrice: 200 });
+  const ticket = state.repairs[0];
+  check('opening a ticket moves no money', state.transactions.length === 0 && balance() === 0, `${state.transactions.length}/${balance()}`);
+
+  state = setRepairStatus(state, ticket.id, 'in_progress');
+  check('starting work moves no money', state.transactions.length === 0 && balance() === 0);
+  state = setRepairStatus(state, ticket.id, 'ready');
+  check('marking it ready moves no money', state.transactions.length === 0 && balance() === 0, String(balance()));
+  check('the ticket is ready and unsettled', state.repairs[0].status === 'ready' && !state.repairs[0].settlementTxId);
+
+  state = deliverRepair(state, ticket.id, { vaultId: vault });
+  check('delivering posts exactly one movement', state.transactions.length === 1, String(state.transactions.length));
+  check('the vault takes the agreed price once', balance() === 20000, String(balance()));
+
+  // ready then delivered, in the same order he did it, on a second ticket
+  state = createRepair(state, { customerPhone: '01111111111', device: 'Oppo', quotedPrice: 150 });
+  const second = state.repairs[0];
+  state = setRepairStatus(state, second.id, 'ready');
+  check('a second ready ticket still moves nothing', balance() === 20000, String(balance()));
+  state = deliverRepair(state, second.id, { vaultId: vault });
+  check('ready then delivered posts exactly one more movement', state.transactions.length === 2, String(state.transactions.length));
+  check('and the vault grows by exactly that one price', balance() === 35000, String(balance()));
+
+  // the ledger itself refuses an uncollected repair
+  let ledgerThrew = false;
+  try {
+    addTransaction(state, { type: 'maintenance', title: 'صيانة', amount: 200, maintenanceStatus: 'done', paymentMethod: 'cash' });
+  } catch { ledgerThrew = true; }
+  check('a maintenance movement that is not collected is refused', ledgerThrew === true);
+  const collected = addTransaction(state, { type: 'maintenance', title: 'صيانة', amount: 200, maintenanceStatus: 'delivered', paymentMethod: 'cash' });
+  check('a collected maintenance movement is accepted', collected.transactions.length === state.transactions.length + 1);
 }
 
 console.log(`\n${failures === 0 ? 'ALL PASS' : `${failures} FAILING`}`);
