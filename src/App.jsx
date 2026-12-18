@@ -95,6 +95,7 @@ import CreateAccountScreen from './components/CreateAccountScreen';
 import TransactionModal from './components/TransactionModal';
 import { ReceiptSheet, DayCloseSheet } from './components/PaperView';
 import UserGate from './components/UserGate';
+import { askInlinePanelsToClose, nextBackAction } from './utils/backNavigation';
 import { clearSessionUserId, getSessionUserId, isSessionVerified, makePinRecord, markSessionVerified, setSessionUserId } from './utils/users';
 import { verifyShopCredentials } from './utils/firebaseSync';
 import VaultsView from './components/VaultsView';
@@ -138,6 +139,11 @@ export default function App() {
   const [selectedMonth, setSelectedMonth] = useState('all');
   const [txModal, setTxModal] = useState(null); // null | { mode, editTx? }
   const [sessionUserId, setSessionUserIdState] = useState(() => getSessionUserId());
+  // The app owns the back button: it closes what is open, then walks back through the tabs
+  // he actually visited, and at the root it does nothing at all.
+  const tabStackRef = useRef(['home']);
+  const skipTabPushRef = useRef(false);
+  const backHandlerRef = useRef(null);
   const [receiptTxId, setReceiptTxId] = useState(null);
   const [dayReportBatchId, setDayReportBatchId] = useState(null);
   const [editingGoal, setEditingGoal] = useState(false);
@@ -991,6 +997,59 @@ export default function App() {
     const timer = setInterval(tick, 30000);
     return () => clearInterval(timer);
   }, [cloudUid]);
+
+  useEffect(() => {
+    const stack = tabStackRef.current;
+    if (skipTabPushRef.current) {
+      skipTabPushRef.current = false;
+      return;
+    }
+    if (stack[stack.length - 1] !== activeTab) stack.push(activeTab);
+  }, [activeTab]);
+
+  const handleBackPress = () => {
+    const hasSheet = askInlinePanelsToClose();
+    const backdrops = typeof document !== 'undefined' ? document.querySelectorAll('.modal-backdrop') : [];
+    const action = nextBackAction({
+      tabStack: tabStackRef.current,
+      hasSheet,
+      hasModal: backdrops.length > 0
+    });
+    if (action.type === 'sheet') return;
+    if (action.type === 'modal') {
+      // Click the topmost backdrop: that is the app's own close path, so nothing is lost.
+      const top = backdrops[backdrops.length - 1];
+      if (top) top.click();
+      return;
+    }
+    if (action.type === 'tab') {
+      tabStackRef.current.pop();
+      skipTabPushRef.current = true;
+      setActiveTab(action.to);
+    }
+    // 'none': the root screen. Nothing happens, and the app is not left.
+  };
+  backHandlerRef.current = handleBackPress;
+
+  // Keep one history entry of our own in front of the page, so a back press is delivered to
+  // the app instead of unloading it. It is restored on every press, so it never runs out.
+  useEffect(() => {
+    try {
+      window.history.pushState({ hesabatiAppGuard: true }, '');
+    } catch {
+      /* a browser that refuses pushState simply keeps its own behaviour */
+    }
+    const onPop = () => {
+      try {
+        window.history.pushState({ hesabatiAppGuard: true }, '');
+      } catch {
+        /* ignore */
+      }
+      backHandlerRef.current?.();
+    };
+    window.addEventListener('popstate', onPop);
+    return () => window.removeEventListener('popstate', onPop);
+  }, []);
 
   const needsBackupReminder =
     hasShopData(state) &&

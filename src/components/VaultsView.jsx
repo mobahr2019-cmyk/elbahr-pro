@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Wallet, Landmark, Smartphone, Plus, ArrowDownLeft, ArrowUpRight, ArrowLeftRight } from 'lucide-react';
 import { applyVaultRecalculation, formatMoney, planVaultRecalculation, uid } from '../data/accountingEngine';
+import { useAppBack } from '../utils/backNavigation';
 
 export default function VaultsView({ state, onAddVault, onVaultAction, onNotify, onCommit, canRecalculate = false }) {
   const hide = state.settings.hideAmounts;
@@ -18,6 +19,17 @@ export default function VaultsView({ state, onAddVault, onVaultAction, onNotify,
   const [newOpening, setNewOpening] = useState('0');
   const [error, setError] = useState('');
   const [recalcPlan, setRecalcPlan] = useState(null);
+  useAppBack(() => {
+    if (recalcPlan) {
+      setRecalcPlan(null);
+      return true;
+    }
+    if (actionMode) {
+      setActionMode(null);
+      return true;
+    }
+    return false;
+  });
   const plan = canRecalculate ? planVaultRecalculation(state) : [];
   const drifted = plan.filter((row) => row.differs);
 

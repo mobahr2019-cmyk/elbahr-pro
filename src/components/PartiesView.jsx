@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { Users, UserCheck, Plus, ArrowDownLeft, ArrowUpRight, Trash2, CheckCircle2 } from 'lucide-react';
 import { formatMoney, resolveAccessRole, roleLabel, uid, USER_ROLES } from '../data/accountingEngine';
 import { verifyPin } from '../utils/users';
+import { useAppBack } from '../utils/backNavigation';
 
 export default function PartiesView({
   state,
@@ -74,6 +75,30 @@ export default function PartiesView({
     setShiftPin('');
     onSelectActiveEmployee?.(emp.id);
   };
+
+  // Back closes whatever this screen has open before it moves anywhere.
+  useAppBack(() => {
+    if (shiftFor) {
+      setShiftFor('');
+      setShiftPin('');
+      setShiftError('');
+      return true;
+    }
+    if (pinFor) {
+      setPinFor('');
+      setPinValue('');
+      return true;
+    }
+    if (selectedPartyId) {
+      setSelectedPartyId(null);
+      return true;
+    }
+    if (showAdd) {
+      setShowAdd(false);
+      return true;
+    }
+    return false;
+  });
 
   const customers = state.parties.filter((p) => p.role === 'customer');
   const suppliers = state.parties.filter((p) => p.role === 'supplier');

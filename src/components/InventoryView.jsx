@@ -2,6 +2,8 @@ import React, { useState } from 'react';
 import { Package, Plus, AlertTriangle, ShoppingCart, PackagePlus, Trash2, Edit3, Search } from 'lucide-react';
 import { formatMoney, uid } from '../data/accountingEngine';
 
+import { useAppBack } from '../utils/backNavigation';
+
 export default function InventoryView({
   state,
   onSaveProduct,
@@ -14,6 +16,14 @@ export default function InventoryView({
   readOnly = false
 }) {
   const hide = state.settings.hideAmounts;
+
+  useAppBack(() => {
+    if (typeof showAdd !== 'undefined' && showAdd) {
+      setShowAdd(false);
+      return true;
+    }
+    return false;
+  });
   const cur = state.settings.currency;
 
   const [subTab, setSubTab] = useState('stock'); // 'stock' | 'damages'

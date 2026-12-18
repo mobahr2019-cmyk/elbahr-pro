@@ -1357,5 +1357,21 @@ resetWorld();
   check('the licence block carries a real duration instead of undefined', metaDoc?.license === null || typeof metaDoc?.license?.durationId === 'string', JSON.stringify(metaDoc?.license));
 }
 
+// ---------------------------------------------------------------- scenario 30
+section('30. the back button never leaves the app');
+resetWorld();
+{
+  const { nextBackAction } = await import('../src/utils/backNavigation.js');
+
+  check('at the root with nothing open, back does nothing', nextBackAction({ tabStack: ['home'] }).type === 'none');
+  check('an empty stack is still the root', nextBackAction({ tabStack: [] }).type === 'none');
+  const back = nextBackAction({ tabStack: ['home', 'debts', 'reports'] });
+  check('back walks to the tab he came from', back.type === 'tab' && back.to === 'debts', JSON.stringify(back));
+  check('a second back goes one more step, not home', nextBackAction({ tabStack: ['home', 'debts'] }).to === 'home');
+  check('an open dialog is closed first', nextBackAction({ tabStack: ['home', 'reports'], hasModal: true }).type === 'modal');
+  check('an open inline panel is closed first', nextBackAction({ tabStack: ['home', 'reports'], hasModal: true, hasSheet: true }).type === 'sheet');
+  check('a dialog beats a tab move', nextBackAction({ tabStack: ['home', 'reports'], hasModal: true }).type !== 'tab');
+}
+
 console.log(`\n${failures === 0 ? 'ALL PASS' : `${failures} FAILING`}`);
 process.exitCode = failures === 0 ? 0 : 1;

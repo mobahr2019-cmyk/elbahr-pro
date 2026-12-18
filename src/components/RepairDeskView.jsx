@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { Wrench, Plus, MessageCircle, Check, X, Phone, Package } from 'lucide-react';
+import { useAppBack } from '../utils/backNavigation';
 import {
   REPAIR_STATUSES,
   createRepair,
@@ -34,6 +35,19 @@ export default function RepairDeskView({ state, onCommit, onNotify, employeeId =
   );
 
   const products = state.products || [];
+
+  // Back closes the delivery panel before it moves a screen.
+  useAppBack(() => {
+    if (delivering) {
+      setDelivering(null);
+      return true;
+    }
+    if (showForm) {
+      setShowForm(false);
+      return true;
+    }
+    return false;
+  });
 
   const addPartLine = () => setPartLines((lines) => [...lines, { productId: products[0]?.id || '', qty: 1 }]);
   const updatePartLine = (index, patch) =>
