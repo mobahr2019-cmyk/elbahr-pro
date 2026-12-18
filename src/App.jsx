@@ -83,6 +83,8 @@ import {
   mergeRemoteCollection,
   purgeNoiseConflicts,
   readSyncDiag,
+  retryFailedSyncItems,
+  getFailedSyncItems,
   runIdempotentMigrationV2,
   stopShopSyncV2,
   subscribeShopV2,
@@ -152,6 +154,7 @@ export default function App() {
   const [showConflictsModal, setShowConflictsModal] = useState(false);
   const [pendingSyncCount, setPendingSyncCount] = useState(() => getSyncQueue().length);
   const [syncDiag, setSyncDiag] = useState(() => readSyncDiag());
+  const [failedSyncItems, setFailedSyncItems] = useState(() => getFailedSyncItems());
   const [visibleTxLimit, setVisibleTxLimit] = useState(100);
 
   // Sync & Toast
@@ -979,6 +982,7 @@ export default function App() {
   useEffect(() => {
     const tick = () => {
       setSyncDiag(readSyncDiag());
+      setFailedSyncItems(getFailedSyncItems());
       if (!cloudUid || syncPausedRef.current) return;
       if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
       if (getSyncQueue(cloudUid).length === 0) return;
@@ -1638,6 +1642,15 @@ export default function App() {
             cloudUid={cloudUid}
             pendingSyncCount={pendingSyncCount}
             syncDiag={syncDiag}
+            failedSyncItems={failedSyncItems}
+            onRetryFailedSync={() => {
+              const count = retryFailedSyncItems(cloudUid);
+              setFailedSyncItems(getFailedSyncItems());
+              if (count > 0) {
+                notify(`رجّعت ${count} سجل للطابور من جديد`, 'success');
+                if (cloudUid) triggerQueueFlush(cloudUid);
+              }
+            }}
             conflictsCount={conflicts.length}
             onNavigate={setActiveTab}
             onUpdateSettings={(partial) => commitState((p) => ({ ...p, settings: { ...p.settings, ...partial } }))}

@@ -122,6 +122,9 @@ export function getDocs(ref) {
 }
 
 export function setDoc(ref, data, options = {}) {
+  if (refusePathIncludes && ref.path.includes(refusePathIncludes)) {
+    return Promise.reject(Object.assign(new Error('Unsupported field value: undefined'), { code: 'invalid-argument' }));
+  }
   if (failWrites) {
     return Promise.reject(Object.assign(new Error('network unavailable'), { code: 'unavailable' }));
   }
@@ -170,6 +173,11 @@ export function onSnapshot(target, onNext, onError) {
     const index = listeners.indexOf(entry);
     if (index >= 0) listeners.splice(index, 1);
   };
+}
+
+let refusePathIncludes = '';
+export function refuseWriteFor(substring) {
+  refusePathIncludes = substring || '';
 }
 
 export const __mock = {

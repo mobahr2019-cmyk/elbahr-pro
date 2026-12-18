@@ -40,6 +40,8 @@ export default function MoreSettingsView({
   cloudUid,
   pendingSyncCount = 0,
   syncDiag = null,
+  failedSyncItems = [],
+  onRetryFailedSync,
   conflictsCount = 0,
   onNavigate,
   onUpdateSettings,
@@ -229,6 +231,32 @@ export default function MoreSettingsView({
               : 'لسه ما حصلش'}
           </strong>
         </div>
+        {failedSyncItems.length > 0 ? (
+          <div style={{ marginTop: 6 }}>
+            <div className="stat-row">
+              <span className="text-muted">سجلات رفضتها السحابة</span>
+              <strong className="text-red">{failedSyncItems.length}</strong>
+            </div>
+            {failedSyncItems.slice(0, 3).map((entry) => (
+              <div key={`${entry.col}_${entry.id}`} className="tx-sub" style={{ fontSize: '0.76rem' }}>
+                {{
+                  transactions: 'حركة',
+                  vaults: 'خزنة',
+                  employees: 'موظف',
+                  products: 'صنف',
+                  parties: 'عميل/مورد',
+                  repairs: 'تذكرة صيانة',
+                  batches: 'تقفيل',
+                  damages: 'تالف'
+                }[entry.col] || entry.col}{' '}
+                <span dir="ltr">{entry.id}</span> — {String(entry.reason).slice(0, 90)}
+              </div>
+            ))}
+            <button className="btn btn-secondary btn-block" style={{ marginTop: 8 }} onClick={onRetryFailedSync}>
+              إعادة محاولة رفع السجلات دي
+            </button>
+          </div>
+        ) : null}
         {syncDiag?.lastError ? (
           <div className="stat-row">
             <span className="text-muted">آخر مشكلة في المزامنة</span>

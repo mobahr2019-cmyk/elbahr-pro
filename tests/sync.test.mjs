@@ -10,7 +10,7 @@ import { installEnv, storage, simulateReload } from './lib/env.mjs';
 
 installEnv();
 
-const { __mock } = await import('./mocks/firebase-firestore.mjs');
+const { __mock, refuseWriteFor } = await import('./mocks/firebase-firestore.mjs');
 const { onSnapshot, collection, getFirestore } = await import('./mocks/firebase-firestore.mjs');
 const { createInitialState, hasShopData, addTransaction } = await import('../src/data/accountingEngine.js');
 const {
@@ -1311,6 +1311,50 @@ resetWorld();
   };
   check('a custom vault keeps its opening amount', derivedVaultBalance(withCustom, withCustom.vaults.find((v) => v.id === 'v_safe')) === 50000);
   check('the movements on it still add up', vaultMovementsDelta(withCustom, 'v_safe') === 0);
+}
+
+// ---------------------------------------------------------------- scenario 29
+section('29. one refused record cannot stall the queue');
+resetWorld();
+{
+  const { flushSyncQueue, getFailedSyncItems, clearFailedSyncItems, enqueueMutations } = await import('../src/utils/syncEngineV2.js');
+
+  const item = (id, col = 'transactions') => ({
+    op: 'upsert',
+    col,
+    id,
+    queueKey: `${col}/${id}`,
+    clientUpdatedAt: Date.now(),
+    payload: { id, type: 'income', title: `حركة ${id}`, amount: 1000, deleted: false, moneyUnit: 'piastres', baseUpdatedAt: 0 }
+  });
+
+  clearFailedSyncItems();
+  refuseWriteFor('');
+  // five items, the second one refused by the server
+  const queue = [item('tx_1'), item('tx_bad'), item('tx_3'), item('tx_4'), item('tx_5')];
+  enqueueMutations(UID, queue);
+  refuseWriteFor('tx_bad');
+  const result = await flushSyncQueue(UID, () => {});
+  refuseWriteFor('');
+
+  check('the four valid records are uploaded', ['tx_1', 'tx_3', 'tx_4', 'tx_5'].every((id) => __mock.docs.get(`shops/${UID}/transactions/${id}`)), String(result.flushed));
+  check('the refused record is not in the cloud', !__mock.docs.get(`shops/${UID}/transactions/tx_bad`));
+  check('the refused record is set aside with its reason', getFailedSyncItems().some((e) => e.id === 'tx_bad' && e.col === 'transactions' && e.reason.includes('invalid-argument')), JSON.stringify(getFailedSyncItems().map((e) => e.reason)));
+  check('the queue is empty, so nothing is stuck behind it', result.remaining === 0, String(result.remaining));
+
+  // The meta document must never carry an undefined value: that is what Firestore refused.
+  resetWorld();
+  const { getOrCreateDeviceCode } = await import('../src/utils/licensing.js');
+  getOrCreateDeviceCode();
+  enqueueMutations(UID, [
+    { op: 'meta', col: null, id: null, clientUpdatedAt: Date.now(), payload: { shopName: 'البحر', settings: { shopName: 'البحر', theme: 'dark-gold' } } }
+  ]);
+  await flushSyncQueue(UID, () => {});
+  const metaDoc = __mock.docs.get(`shops/${UID}`);
+  const hasUndefined = Object.values(metaDoc || {}).some((v) => v === undefined);
+  check('the shop meta document is written', Boolean(metaDoc));
+  check('and carries no undefined value', hasUndefined === false, JSON.stringify(metaDoc));
+  check('the licence block carries a real duration instead of undefined', metaDoc?.license === null || typeof metaDoc?.license?.durationId === 'string', JSON.stringify(metaDoc?.license));
 }
 
 console.log(`\n${failures === 0 ? 'ALL PASS' : `${failures} FAILING`}`);

@@ -37,6 +37,7 @@ const TOMBSTONES_KEY = 'hesabati_sync_tombstones_v2';
 const CONFLICTS_KEY = 'hesabati_sync_conflicts_v2';
 const SEQ_KEY = 'hesabati_sync_seq_v2';
 const DIAG_KEY = 'hesabati_sync_diag_v2';
+const FAILED_KEY = 'hesabati_sync_failed_v2';
 // A write that never settles must not freeze the whole queue: Firestore's client keeps a
 // write pending while it cannot reach the server, and the promise never rejects.
 const WRITE_TIMEOUT_MS = 20000;
@@ -163,6 +164,55 @@ function writeSyncDiag(patch) {
     localStorage.setItem(DIAG_KEY, JSON.stringify(next));
   } catch {
     /* storage blocked: the badge simply keeps its last text */
+  }
+}
+
+// A record the server refuses outright is set aside, with its reason, instead of holding
+// every later write hostage. Nothing is thrown away: the record sits here for a retry.
+export function getFailedSyncItems() {
+  try {
+    const raw = localStorage.getItem(FAILED_KEY);
+    const list = raw ? JSON.parse(raw) : [];
+    return Array.isArray(list) ? list : [];
+  } catch {
+    return [];
+  }
+}
+
+function rememberFailedItem(item, reason) {
+  try {
+    const list = getFailedSyncItems().filter((entry) => !(entry.col === item.col && entry.id === item.id));
+    list.unshift({
+      col: item.col,
+      id: item.id,
+      op: item.op,
+      reason,
+      failedAt: Date.now(),
+      payload: item.payload
+    });
+    localStorage.setItem(FAILED_KEY, JSON.stringify(list.slice(0, 50)));
+  } catch {
+    /* storage blocked: the queue still moves on */
+  }
+}
+
+// Once the cause is fixed, the set-aside records go back in the queue as they were.
+export function retryFailedSyncItems(uid) {
+  const list = getFailedSyncItems();
+  if (!uid || list.length === 0) return 0;
+  enqueueMutations(
+    uid,
+    list.map((entry) => ({ op: entry.op, col: entry.col, id: entry.id, payload: entry.payload, clientUpdatedAt: Date.now() }))
+  );
+  clearFailedSyncItems();
+  return list.length;
+}
+
+export function clearFailedSyncItems() {
+  try {
+    localStorage.removeItem(FAILED_KEY);
+  } catch {
+    /* ignore */
   }
 }
 
@@ -505,26 +555,28 @@ export function extractRecordMutations(prevState, nextState) {
 // --- Write Metadata Safely (Preserves Legacy hesabati_users/{uid} Monolithic Backup Untouched!) ---
 async function writeMetaSafe(db, uid, metaPayload, clientUpdatedAt, isLegacyPreserved) {
   const licStatus = getStoredLicenseStatus();
+  // Every field here must be a real value: Firestore refuses a document holding undefined,
+  // and one refused document used to stall every write behind it.
   const licenseInfo = licStatus?.license
-    ? {
+    ? cleanForFirestore({
         deviceCode: licStatus.deviceCode,
-        durationId: licStatus.license.durationId,
-        expiresAt: licStatus.license.expiresAt
-      }
+        durationId: licStatus.license.durationId || licStatus.license.plan || '',
+        expiresAt: licStatus.license.expiresAt || 0
+      })
     : null;
 
   const shopMetaRef = doc(db, 'shops', uid);
   await setDoc(
     shopMetaRef,
-    {
+    cleanForFirestore({
       migratedV2: true,
       shopName: metaPayload.shopName || metaPayload.settings?.shopName || 'محلي',
-      settings: cleanForFirestore(metaPayload.settings || {}),
+      settings: metaPayload.settings || {},
       moneyUnit: MONEY_UNIT,
       license: licenseInfo,
       updatedAt: serverTimestamp(),
       clientUpdatedAt: clientUpdatedAt || Date.now()
-    },
+    }),
     { merge: true }
   );
 
@@ -692,7 +744,6 @@ export async function flushSyncQueue(uid, onStatus, options = {}) {
         flushed += 1;
         writeSyncDiag({ lastSuccessAt: Date.now(), pending: getSyncQueue(uid).length, lastError: '' });
       } catch (err) {
-        const remaining = getSyncQueue(uid).length;
         const reason =
           err?.code === 'sync-timeout'
             ? 'مفيش اتصال بالسحابة — الرفع واقف ومحاولة تانية بتحصل'
@@ -703,6 +754,23 @@ export async function flushSyncQueue(uid, onStatus, options = {}) {
                 : err?.code === 'resource-exhausted'
                   ? 'حد الاستخدام اليومي للسحابة اتعدى'
                   : `خطأ في المزامنة: ${err?.code || err?.message || 'غير معروف'}`;
+
+        // A record the server calls invalid is set aside so the queue can carry on; every
+        // other failure (no connection, refused permission) is worth retrying later, so the
+        // flush stops and the queue keeps its place.
+        const refused = err?.code === 'invalid-argument';
+        if (refused) {
+          rememberFailedItem(item, `${reason} — ${err?.message || ''}`.trim());
+          removeQueuedItem(item.queueKey);
+          writeSyncDiag({
+            lastErrorAt: Date.now(),
+            lastError: `${reason} (${item.col}/${item.id})`,
+            pending: getSyncQueue(uid).length
+          });
+          continue;
+        }
+
+        const remaining = getSyncQueue(uid).length;
         writeSyncDiag({ lastErrorAt: Date.now(), lastError: reason, pending: remaining });
         onStatus?.({ state: 'error', label: `محفوظ محلياً (${remaining} بالانتظار)` });
         return { flushed, remaining, conflicts: detectedConflicts, error: err };
