@@ -205,7 +205,8 @@ export default function PartiesView({
   const confirmRemoval = () => {
     setError('');
     try {
-      const mode = removePlan?.hasMovements ? (removeMode || 'archive') : 'delete';
+      // A party with movements is only ever archived: nothing attached to money is erased.
+      const mode = removePlan?.hasMovements ? 'archive' : 'delete';
       onRemoveParty?.(selectedParty.id, mode);
       setRemovePlan(null);
       setSelectedPartyId(null);
@@ -359,7 +360,7 @@ export default function PartiesView({
           {removePlan && (
             <div className="card" style={{ marginTop: 10, background: 'var(--surface-2)', borderColor: 'var(--red)' }}>
               <div className="card-header">
-                <span className="card-title">حذف {removePlan.name}؟</span>
+                <span className="card-title">{removePlan.hasMovements ? `أرشفة ${removePlan.name}؟` : `حذف ${removePlan.name}؟`}</span>
               </div>
               {removePlan.hasMovements ? (
                 <>
@@ -375,14 +376,10 @@ export default function PartiesView({
                     <span className="text-muted">المطلوب منه/له</span>
                     <strong>{removePlan.balance === 0 ? 'مفيش' : formatMoney(Math.abs(removePlan.balance), cur, hide)}</strong>
                   </div>
-                  <label style={{ display: 'flex', gap: 8, alignItems: 'flex-start', margin: '10px 0', fontSize: '0.82rem' }}>
-                    <input type="radio" name="removeMode" checked={removeMode === 'archive'} onChange={() => setRemoveMode('archive')} />
-                    <span>أرشفة (المقترح): يختفي من القوايم، وحركاته ورصيده يفضلوا زي ما هما.</span>
-                  </label>
-                  <label style={{ display: 'flex', gap: 8, alignItems: 'flex-start', margin: '10px 0', fontSize: '0.82rem' }}>
-                    <input type="radio" name="removeMode" checked={removeMode === 'unassign'} onChange={() => setRemoveMode('unassign')} />
-                    <span>حذف نهائي: الكارت يتشال، والحركات تفضل في الدفتر من غير عميل.</span>
-                  </label>
+                  <p className="text-muted" style={{ fontSize: '0.82rem', marginTop: 8 }}>
+                    عشان عليه حركات، الأرشفة بس هي المتاحة: الكارت يختفي من القوايم، وحركاته ورصيده يفضلوا في الدفتر
+                    زي ما هما. مفيش حاجة بتتمسح.
+                  </p>
                 </>
               ) : (
                 <p className="text-muted" style={{ fontSize: '0.82rem' }}>
@@ -393,7 +390,7 @@ export default function PartiesView({
               {error && <p style={{ color: 'var(--red)', fontSize: '0.82rem', marginBottom: 8 }}>{error}</p>}
               <div style={{ display: 'flex', gap: 8 }}>
                 <button className="mini-btn danger" style={{ flex: 1, justifyContent: 'center' }} onClick={confirmRemoval}>
-                  {removePlan.hasMovements && removeMode === 'archive' ? 'أرشفة' : 'حذف نهائي'}
+                  {removePlan.hasMovements ? 'أرشفة' : 'حذف نهائي'}
                 </button>
                 <button className="mini-btn" style={{ flex: 1, justifyContent: 'center' }} onClick={() => setRemovePlan(null)}>إلغاء</button>
               </div>
