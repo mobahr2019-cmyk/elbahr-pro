@@ -1228,5 +1228,90 @@ resetWorld();
   check('a fresh upload into an empty account writes no tombstones', tombstoned.length === 0, String(tombstoned.length));
 }
 
+// ---------------------------------------------------------------- scenario 28
+section('28. a vault balance is what the movements add up to');
+resetWorld();
+{
+  const {
+    createInitialState, addTransaction, deleteTransaction, planVaultRecalculation,
+    applyVaultRecalculation, derivedVaultBalance, vaultMovementsDelta
+  } = await import('../src/data/accountingEngine.js');
+
+  // His own shape: an 80 sale into the bank vault, and the 200 repair into cash, while both
+  // vaults were left at zero by a conflict that threw the money away.
+  const build = () => {
+    let state = createInitialState();
+    state = addTransaction(state, {
+      type: 'accessory', title: 'سكرينة', amount: 80, paymentMethod: 'cash', vaultId: 'v_bank_main',
+      items: [{ productId: 'pr1', name: 'سكرينة', qty: 1, unitPrice: 80, buyPrice: 50, lineTotal: 80 }]
+    });
+    state = addTransaction(state, {
+      type: 'maintenance', title: 'صيانة تابلت - باور', amount: 200, maintenanceStatus: 'delivered',
+      paymentMethod: 'cash', vaultId: 'v_cash_main'
+    });
+    // Simulate the damage: the stored balances are zeroed while the movements stay.
+    return { ...state, vaults: state.vaults.map((v) => ({ ...v, balance: 0 })) };
+  };
+
+  let state = build();
+  const plan = planVaultRecalculation(state);
+  const bank = plan.find((r) => r.vaultId === 'v_bank_main');
+  const cash = plan.find((r) => r.vaultId === 'v_cash_main');
+  check('the plan shows the bank vault from 0 to 80', bank.current === 0 && bank.derived === 8000, `${bank.current}->${bank.derived}`);
+  check('the plan shows the cash vault from 0 to 200', cash.current === 0 && cash.derived === 20000, `${cash.current}->${cash.derived}`);
+  check('nothing changes until the plan is applied', state.vaults.find((v) => v.id === 'v_bank_main').balance === 0);
+
+  state = applyVaultRecalculation(state);
+  check('after the repair the bank vault is exactly 80', state.vaults.find((v) => v.id === 'v_bank_main').balance === 8000, String(state.vaults.find((v) => v.id === 'v_bank_main').balance));
+
+  const repairTx = state.transactions.find((t) => t.type === 'maintenance');
+  state = deleteTransaction(state, repairTx.id);
+  check('deleting the 200 repair leaves cash at exactly 0', state.vaults.find((v) => v.id === 'v_cash_main').balance === 0, String(state.vaults.find((v) => v.id === 'v_cash_main').balance));
+  check('and the bank keeps its 80', state.vaults.find((v) => v.id === 'v_bank_main').balance === 8000);
+
+  // Two devices that disagreed converge once both hold the same movements.
+  const deviceA = applyVaultRecalculation(build());
+  const deviceB = applyVaultRecalculation({
+    ...build(),
+    transactions: build().transactions.filter((t) => t.type === 'maintenance')
+  });
+  check('the two devices disagree while their movement lists differ', deviceA.vaults.find((v) => v.id === 'v_bank_main').balance !== deviceB.vaults.find((v) => v.id === 'v_bank_main').balance);
+  const deviceBAfterMerge = applyVaultRecalculation({
+    ...deviceB,
+    transactions: deviceA.transactions
+  });
+  check('both devices agree once the movements match', deviceBAfterMerge.vaults.find((v) => v.id === 'v_bank_main').balance === 8000 && deviceBAfterMerge.vaults.find((v) => v.id === 'v_cash_main').balance === 20000);
+
+  // An upload from a device that does not have the movements cannot zero the balance.
+  const { uploadLocalStateToV2 } = await import('../src/utils/syncEngineV2.js');
+  const cloudUid = 'uid_vault_upload';
+  const oldCreatedAt = new Date(Date.now() - 60 * 60 * 1000).toISOString();
+  const empty = {
+    ...createInitialState(),
+    transactions: [],
+    vaults: createInitialState().vaults.map((v) => ({ ...v, createdAt: oldCreatedAt, balance: 0 }))
+  };
+  await uploadLocalStateToV2(cloudUid, empty, () => {});
+  const uploadedVault = __mock.docs.get(`shops/${cloudUid}/vaults/v_bank_main`);
+  check('a device without the movements writes a balance of zero', uploadedVault?.balance === 0);
+  const uploadedStamp = Number(uploadedVault?.clientUpdatedAt);
+  check(
+    'but its record keeps its own age instead of a fresh "now"',
+    uploadedStamp === new Date(oldCreatedAt).getTime(),
+    `${uploadedStamp} vs ${new Date(oldCreatedAt).getTime()}`
+  );
+  check('so it cannot outrank a real vault touched since', uploadedStamp < Date.now() - 30 * 60 * 1000);
+  const derivedAfter = derivedVaultBalance(deviceA, deviceA.vaults.find((v) => v.id === 'v_bank_main'));
+  check('the device that has the movements still derives 80', derivedAfter === 8000, String(derivedAfter));
+
+  // A vault the owner created with an opening amount keeps it.
+  const withCustom = {
+    ...createInitialState(),
+    vaults: [...createInitialState().vaults, { id: 'v_safe', name: 'خزنة زيادة', type: 'cash', balance: 50000, createdAt: new Date().toISOString() }]
+  };
+  check('a custom vault keeps its opening amount', derivedVaultBalance(withCustom, withCustom.vaults.find((v) => v.id === 'v_safe')) === 50000);
+  check('the movements on it still add up', vaultMovementsDelta(withCustom, 'v_safe') === 0);
+}
+
 console.log(`\n${failures === 0 ? 'ALL PASS' : `${failures} FAILING`}`);
 process.exitCode = failures === 0 ? 0 : 1;

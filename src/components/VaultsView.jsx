@@ -1,8 +1,8 @@
 import React, { useState } from 'react';
 import { Wallet, Landmark, Smartphone, Plus, ArrowDownLeft, ArrowUpRight, ArrowLeftRight } from 'lucide-react';
-import { formatMoney, uid } from '../data/accountingEngine';
+import { applyVaultRecalculation, formatMoney, planVaultRecalculation, uid } from '../data/accountingEngine';
 
-export default function VaultsView({ state, onAddVault, onVaultAction, onNotify }) {
+export default function VaultsView({ state, onAddVault, onVaultAction, onNotify, onCommit, canRecalculate = false }) {
   const hide = state.settings.hideAmounts;
   const cur = state.settings.currency;
 
@@ -17,6 +17,9 @@ export default function VaultsView({ state, onAddVault, onVaultAction, onNotify 
   const [newType, setNewType] = useState('cash');
   const [newOpening, setNewOpening] = useState('0');
   const [error, setError] = useState('');
+  const [recalcPlan, setRecalcPlan] = useState(null);
+  const plan = canRecalculate ? planVaultRecalculation(state) : [];
+  const drifted = plan.filter((row) => row.differs);
 
   const totalCash = state.vaults.filter((v) => v.type === 'cash').reduce((s, v) => s + v.balance, 0);
   const totalBanks = state.vaults.filter((v) => v.type !== 'cash').reduce((s, v) => s + v.balance, 0);
@@ -32,6 +35,7 @@ export default function VaultsView({ state, onAddVault, onVaultAction, onNotify 
           name: newName.trim(),
           type: newType,
           balance: Math.max(0, Number(newOpening) || 0),
+          openingBalance: Math.max(0, Number(newOpening) || 0),
           createdAt: new Date().toISOString()
         });
         setNewName('');
@@ -180,6 +184,54 @@ export default function VaultsView({ state, onAddVault, onVaultAction, onNotify 
           </form>
         </div>
       )}
+
+      {canRecalculate && drifted.length > 0 && !recalcPlan ? (
+        <div className="card" style={{ borderColor: 'var(--border-accent)' }}>
+          <div className="card-header">
+            <span className="card-title">مراجعة أرصدة الخزن</span>
+            <span className="pill-badge gold">{drifted.length} حساب محتاج مراجعة</span>
+          </div>
+          <p className="text-muted" style={{ fontSize: '0.82rem' }}>
+            الأرصدة دي مش مطابقة لمجموع الحركات المسجلة على الجهاز. راجعها قبل أي تعديل — مش هيتغير حاجة غير لما توافق.
+          </p>
+          <button className="btn btn-secondary btn-block" onClick={() => setRecalcPlan(plan)}>
+            عرض الفرق قبل التعديل
+          </button>
+        </div>
+      ) : null}
+
+      {recalcPlan ? (
+        <div className="card" style={{ borderColor: 'var(--border-accent)' }}>
+          <div className="card-header">
+            <span className="card-title">الفرق قبل التعديل</span>
+            <button className="mini-btn" onClick={() => setRecalcPlan(null)}>إغلاق</button>
+          </div>
+          {recalcPlan.map((row) => (
+            <div className="stat-row" key={row.vaultId}>
+              <span>{row.name}</span>
+              <span>
+                من <strong>{formatMoney(row.current, cur, hide)}</strong> إلى{' '}
+                <strong className={row.derived > row.current ? 'text-green' : row.derived < row.current ? 'text-red' : ''}>
+                  {formatMoney(row.derived, cur, hide)}
+                </strong>
+              </span>
+            </div>
+          ))}
+          <p className="text-muted" style={{ fontSize: '0.78rem' }}>
+            الرصيد الجديد = رصيد البداية + مجموع الحركات المسجلة. الحركات نفسها مش هتتغير.
+          </p>
+          <button
+            className="btn btn-primary btn-block"
+            onClick={() => {
+              onCommit?.(applyVaultRecalculation(state));
+              setRecalcPlan(null);
+              onNotify?.('تمت مراجعة الأرصدة على أساس الحركات', 'success');
+            }}
+          >
+            تأكيد التعديل
+          </button>
+        </div>
+      ) : null}
 
       <div className="tx-list">
         {state.vaults.map((v) => (

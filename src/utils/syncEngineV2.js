@@ -821,7 +821,10 @@ export async function uploadLocalStateToV2(uid, localState, onStatus) {
     const list = Array.isArray(localState?.[col]) ? localState[col] : [];
     for (const item of list) {
       if (!item?.id) continue;
-      const ts = toEpochMs(item.updatedAt) || now;
+      // Never stamp a missing timestamp with "now": an untouched record would then outrank
+      // a real one on another phone, which is how an empty vault once beat a vault holding
+      // a sale. Fall back to the record's own creation time, then to zero.
+      const ts = toEpochMs(item.updatedAt) || toEpochMs(item.createdAt) || 0;
       ops.push({
         ref: doc(db, 'shops', uid, col, item.id),
         data: {

@@ -54,7 +54,9 @@ import {
   STORAGE_KEY,
   updateTransaction,
   validateBackupPayload,
-  withHawlClock
+  withHawlClock,
+  applyVaultRecalculation,
+  planVaultRecalculation
 } from './data/accountingEngine';
 import {
   clearStoredLicense,
@@ -289,11 +291,11 @@ export default function App() {
           if ((col === 'vaults' || col === 'employees') && mergedList.length === 0) {
             return local;
           }
-          const next = {
+          const next = reconcileVaultBalances({
             ...local,
             [col]: mergedList,
             updatedAt: Math.max(Number(local.updatedAt) || 0, ...mergedList.map((r) => Number(r.updatedAt) || 0))
-          };
+          });
           try { localStorage.setItem(STORAGE_KEY, JSON.stringify(next)); } catch { /* ignore */ }
           return next;
         });
@@ -384,9 +386,20 @@ export default function App() {
   }, [cloudUid]);
 
   // Commit state change synchronously + enqueue ONLY touched single records (NEVER writes whole shop!)
+  // Once a shop has been through the balance review, its vault balances are derived from
+  // the movements on every change, so they can never drift apart from the record again.
+  const reconcileVaultBalances = (next) => {
+    if (!next || !Array.isArray(next.vaults) || next.vaults.length === 0) return next;
+    const optedIn = next.vaults.every((v) => v.openingBalance !== undefined && v.openingBalance !== null);
+    if (!optedIn) return next;
+    const plan = planVaultRecalculation(next);
+    if (!plan.some((row) => row.differs)) return next;
+    return applyVaultRecalculation(next);
+  };
+
   const commitState = (updater, overrideUid = null) => {
     const prev = stateRef.current;
-    const nextRaw = withHawlClock(typeof updater === 'function' ? updater(prev) : updater);
+    const nextRaw = reconcileVaultBalances(withHawlClock(typeof updater === 'function' ? updater(prev) : updater));
     const { stampedNext, mutations } = extractRecordMutations(prev, nextRaw);
     const saved = saveState(stampedNext);
     setState(saved);
@@ -1438,6 +1451,8 @@ export default function App() {
         {activeTab === 'vaults' && (
           <VaultsView
             state={state}
+            canRecalculate={allow('settings')}
+            onCommit={commitState}
             onAddVault={(v) => commitState((p) => ({ ...p, vaults: [...p.vaults, v] }))}
             onVaultAction={(payload) => {
               commitState((p) => addTransaction(p, { ...payload, employeeId: activeEmployeeId }));

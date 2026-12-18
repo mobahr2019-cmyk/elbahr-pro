@@ -551,6 +551,91 @@ function applyTransactionEffects(cols, tx, direction = 1) {
   }
 }
 
+// --- Vault balances ---------------------------------------------------------
+// A vault's balance is money, and money must not be a number two phones can disagree
+// about. The movements are the record; the balance is what they add up to. These helpers
+// make that the truth, and let the shop repair a balance that has already drifted.
+const DEFAULT_VAULT_IDS = new Set(['v_cash_main', 'v_vodafone', 'v_bank_main']);
+
+// What one movement does to one vault, matching applyTransactionEffects exactly.
+export function movementVaultDelta(tx, vaultId) {
+  const amt = Number(tx?.amount) || 0;
+  const credit = tx?.paymentMethod === 'credit';
+  switch (tx?.type) {
+    case 'income':
+    case 'maintenance':
+    case 'accessory':
+      return !credit && tx.vaultId === vaultId ? amt : 0;
+    case 'expense':
+      return tx.vaultId === vaultId ? -amt : 0;
+    case 'purchase':
+      return credit ? 0 : tx.vaultId === vaultId ? -amt : 0;
+    case 'debt_collect':
+    case 'vault_deposit':
+      return tx.vaultId === vaultId ? amt : 0;
+    case 'debt_pay':
+    case 'vault_withdraw':
+      return tx.vaultId === vaultId ? -amt : 0;
+    case 'vault_transfer':
+      if (tx.vaultId === vaultId) return -amt;
+      if (tx.toVaultId === vaultId) return amt;
+      return 0;
+    default:
+      return 0;
+  }
+}
+
+export function vaultMovementsDelta(state, vaultId) {
+  return roundMoney((state.transactions || []).reduce((sum, tx) => sum + movementVaultDelta(tx, vaultId), 0));
+}
+
+// What the vault held before any of these movements. The three vaults a shop is born with
+// start at zero; a vault the owner created with an opening amount keeps whatever that
+// amount was, worked out once as (its balance at the time - the movements on this device).
+export function vaultOpening(state, vault) {
+  if (vault?.openingBalance !== undefined && vault?.openingBalance !== null) {
+    return roundMoney(Number(vault.openingBalance) || 0);
+  }
+  if (DEFAULT_VAULT_IDS.has(vault?.id)) return 0;
+  return roundMoney((Number(vault?.balance) || 0) - vaultMovementsDelta(state, vault.id));
+}
+
+export function derivedVaultBalance(state, vault) {
+  return roundMoney(vaultOpening(state, vault) + vaultMovementsDelta(state, vault.id));
+}
+
+// The preview the shop sees before anything changes: vault, from, to.
+export function planVaultRecalculation(state) {
+  return (state.vaults || []).map((vault) => {
+    const current = roundMoney(Number(vault.balance) || 0);
+    const derived = derivedVaultBalance(state, vault);
+    return {
+      vaultId: vault.id,
+      name: vault.name,
+      current,
+      derived,
+      opening: vaultOpening(state, vault),
+      differs: derived !== current
+    };
+  });
+}
+
+export function applyVaultRecalculation(state, vaultIds = null) {
+  const plan = planVaultRecalculation(state);
+  const wanted = vaultIds ? new Set(vaultIds) : null;
+  const byId = new Map(plan.map((row) => [row.vaultId, row]));
+  const now = Date.now();
+  return {
+    ...state,
+    vaults: (state.vaults || []).map((vault) => {
+      if (wanted && !wanted.has(vault.id)) return vault;
+      const row = byId.get(vault.id);
+      if (!row) return vault;
+      return { ...vault, openingBalance: row.opening, balance: row.derived, updatedAt: now };
+    })
+  };
+}
+
 export function addTransaction(state, payload) {
   const amt = Number(payload.amount);
   if (!Number.isFinite(amt) || amt <= 0) {
