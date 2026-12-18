@@ -97,7 +97,7 @@ import TransactionModal from './components/TransactionModal';
 import { ReceiptSheet, DayCloseSheet } from './components/PaperView';
 import UserGate from './components/UserGate';
 import { askInlinePanelsToClose, nextBackAction } from './utils/backNavigation';
-import { clearSessionUserId, getSessionUserId, isSessionVerified, makePinRecord, markSessionVerified, setSessionUserId } from './utils/users';
+import { clearSessionUserId, getSessionUserId, makePinRecord, markSessionVerified, setSessionUserId } from './utils/users';
 import { verifyShopCredentials } from './utils/firebaseSync';
 import VaultsView from './components/VaultsView';
 import InventoryView from './components/InventoryView';
@@ -859,8 +859,9 @@ export default function App() {
   const accessRole = resolveAccessRole(state, sessionUser || activeEmployee);
   const allow = (capability) => can(accessRole, capability);
   const pinGateOn = usersWithPin(state).length > 0;
-  // A session already open stays open; a fresh launch asks again.
-  const needsUserPick = pinGateOn && (!sessionUser || !isSessionVerified());
+  // The app remembers who was working. The PIN is asked when someone switches, not every
+  // time the shop opens the app.
+  const needsUserPick = pinGateOn && !sessionUser;
   const shopHasCloud = Boolean(state.account?.cloud && state.account?.email);
 
   const handleSignedIn = (employee) => {

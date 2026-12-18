@@ -1403,12 +1403,12 @@ resetWorld();
   state = { ...state, vaults: state.vaults.map((v) => ({ ...v, balance: 0 })) };
 
   const plan = planTransactionDeletion(state, income.id);
-  check('the plan shows the vault going negative', plan.rows[0].to === -20000 && plan.rows[0].negative === true, JSON.stringify(plan.rows));
+  check('the plan shows no vault change, because the vault never held it', plan.rows.length === 0, JSON.stringify(plan.rows));
 
   state = deleteTransaction(state, income.id);
   check('the delete is allowed even with an empty vault', state.transactions.length === 0);
   const cash = state.vaults.find((v) => v.id === 'v_cash_main');
-  check('the vault goes to exactly minus 200', cash.balance === -20000, String(cash.balance));
+  check('the vault ends at what its movements say: zero', cash.balance === 0, String(cash.balance));
   check('and the balance still matches the movements', derivedVaultBalance(state, cash) === cash.balance, `${derivedVaultBalance(state, cash)} vs ${cash.balance}`);
   check('the balance review has nothing to correct afterwards', planVaultRecalculation(state).every((row) => !row.differs));
 
@@ -1437,11 +1437,69 @@ resetWorld();
   repairs = { ...repairs, vaults: repairs.vaults.map((v) => ({ ...v, balance: 0 })) };
   repairs = cancelRepair(repairs, ticket.id);
   check('cancelling a delivered ticket on an empty vault is allowed', repairs.repairs[0].status === 'canceled');
-  check('the money is reversed once, leaving the vault negative', repairs.vaults.find((v) => v.id === 'v_cash_main').balance === -20000, String(repairs.vaults.find((v) => v.id === 'v_cash_main').balance));
+  check('the money is reversed once, back to zero', repairs.vaults.find((v) => v.id === 'v_cash_main').balance === 0, String(repairs.vaults.find((v) => v.id === 'v_cash_main').balance));
   check('the settlement movement is gone', repairs.transactions.every((t) => t.id !== settlementId));
   check('the parts came back to the shelf', repairs.products[0].qty === 5, String(repairs.products[0].qty));
-  check('the vault still matches its movements', derivedVaultBalance(repairs, repairs.vaults.find((v) => v.id === 'v_cash_main')) === -20000);
+  check('the vault still matches its movements', derivedVaultBalance(repairs, repairs.vaults.find((v) => v.id === 'v_cash_main')) === 0);
   check('the profit no longer counts the repair', computeProfit(repairs).revenue === 0, String(computeProfit(repairs).revenue));
+}
+
+// ---------------------------------------------------------------- scenario 32
+section('32. one settlement, one reversal, whichever way he does it');
+resetWorld();
+{
+  const {
+    createInitialState, createRepair, deliverRepair, cancelRepair, deleteTransaction, planRepairCancellation
+  } = await import('../src/data/accountingEngine.js');
+
+  const shopWithTicket = () => {
+    let state = createInitialState();
+    state = createRepair(state, { customerPhone: '01000000000', device: 'Samsung', quotedPrice: 200 });
+    const ticket = state.repairs[0];
+    state = deliverRepair(state, ticket.id, { vaultId: 'v_cash_main' });
+    return { state, ticketId: ticket.id, settlementId: state.repairs[0].settlementTxId };
+  };
+
+  // Order one: delete the movement from the ledger, then cancel the ticket.
+  let a = shopWithTicket();
+  check('delivery posted 200', a.state.vaults.find((v) => v.id === 'v_cash_main').balance === 20000);
+  a.state = deleteTransaction(a.state, a.settlementId);
+  check('after the delete the vault is back to zero', a.state.vaults.find((v) => v.id === 'v_cash_main').balance === 0, String(a.state.vaults.find((v) => v.id === 'v_cash_main').balance));
+  check('the ticket no longer claims to be settled', a.state.repairs[0].settlementTxId === '' && a.state.repairs[0].reversedTxId === a.settlementId);
+  check('and it is ready again, not delivered', a.state.repairs[0].status === 'ready', a.state.repairs[0].status);
+  const planAfterDelete = planRepairCancellation(a.state, a.ticketId);
+  check('cancelling afterwards has nothing to reverse', planAfterDelete.rows.length === 0 && planAfterDelete.delivered === false);
+  a.state = cancelRepair(a.state, a.ticketId);
+  check('the cancel does not take the money a second time', a.state.vaults.find((v) => v.id === 'v_cash_main').balance === 0, String(a.state.vaults.find((v) => v.id === 'v_cash_main').balance));
+  check('the ticket ends cancelled', a.state.repairs[0].status === 'canceled');
+
+  // Order two: cancel the ticket, then try to delete the movement again.
+  let b = shopWithTicket();
+  b.state = cancelRepair(b.state, b.ticketId);
+  check('cancelling reverses once', b.state.vaults.find((v) => v.id === 'v_cash_main').balance === 0, String(b.state.vaults.find((v) => v.id === 'v_cash_main').balance));
+  check('the movement is gone with it', b.state.transactions.every((t) => t.id !== b.settlementId));
+  let secondDeleteThrew = false;
+  try { b.state = deleteTransaction(b.state, b.settlementId); } catch { secondDeleteThrew = true; }
+  check('deleting the same movement afterwards is refused, not silent', secondDeleteThrew === true);
+  check('and the vault is untouched', b.state.vaults.find((v) => v.id === 'v_cash_main').balance === 0);
+
+  // Both orders land in exactly the same place.
+  check('both orders end with one reversal and an empty cash vault', a.state.vaults.find((v) => v.id === 'v_cash_main').balance === 0 && b.state.vaults.find((v) => v.id === 'v_cash_main').balance === 0);
+}
+
+// ---------------------------------------------------------------- scenario 33
+section('33. the session is remembered, and the PIN guards a switch');
+resetWorld();
+{
+  const { setSessionUserId, getSessionUserId, clearSessionUserId, markSessionVerified } = await import('../src/utils/users.js');
+  clearSessionUserId();
+  check('a fresh device has nobody signed in', getSessionUserId() === '');
+  setSessionUserId('emp_2');
+  check('the signed-in employee is remembered on the device', getSessionUserId() === 'emp_2');
+  check('and it survives a launch change, not just the tab', storage.getItem('hesabati_session_user_v1') === 'emp_2');
+  markSessionVerified();
+  clearSessionUserId();
+  check('switching clears the remembered user', getSessionUserId() === '');
 }
 
 console.log(`\n${failures === 0 ? 'ALL PASS' : `${failures} FAILING`}`);

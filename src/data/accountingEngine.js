@@ -595,10 +595,13 @@ export function vaultMovementsDelta(state, vaultId) {
 // start at zero; a vault the owner created with an opening amount keeps whatever that
 // amount was, worked out once as (its balance at the time - the movements on this device).
 export function vaultOpening(state, vault) {
+  // The three vaults a shop is born with always open at zero. That is a fact, not a value to
+  // be rewritten by a correction, otherwise a wrong balance hides inside the opening amount
+  // and no review can ever find it again.
+  if (DEFAULT_VAULT_IDS.has(vault?.id)) return 0;
   if (vault?.openingBalance !== undefined && vault?.openingBalance !== null) {
     return roundMoney(Number(vault.openingBalance) || 0);
   }
-  if (DEFAULT_VAULT_IDS.has(vault?.id)) return 0;
   return roundMoney((Number(vault?.balance) || 0) - vaultMovementsDelta(state, vault.id));
 }
 
@@ -694,8 +697,8 @@ export function addTransaction(state, payload) {
   };
 }
 
-// After a correction, the vault's opening amount absorbs the difference, so the stored
-// balance and the movement list still tell the same story.
+// After a correction the touched vaults go straight back to what their movements say, so the
+// stored balance and the record never drift apart.
 function stabilizeVaultOpenings(state, vaultIds) {
   if (!vaultIds || vaultIds.length === 0) return state;
   const ids = new Set(vaultIds);
@@ -703,23 +706,23 @@ function stabilizeVaultOpenings(state, vaultIds) {
     ...state,
     vaults: state.vaults.map((vault) =>
       ids.has(vault.id)
-        ? { ...vault, openingBalance: roundMoney((Number(vault.balance) || 0) - vaultMovementsDelta(state, vault.id)) }
+        ? { ...vault, balance: derivedVaultBalance(state, vault) }
         : vault
     )
   };
 }
 
-// What deleting a movement would do to the money, before he confirms it.
+// What deleting a movement would do to the money, before he confirms it. It runs the real
+// deletion on a copy, so the preview cannot disagree with the result.
 export function planTransactionDeletion(state, txId) {
   const tx = (state.transactions || []).find((t) => t.id === txId);
   if (!tx) throw new Error('الحركة غير موجودة');
-  const cols = cloneCollections(state);
-  applyTransactionEffects(cols, tx, -1);
+  const after = deleteTransaction(state, txId);
   const rows = state.vaults
     .map((vault) => {
-      const after = cols.vaults.find((x) => x.id === vault.id)?.balance ?? vault.balance;
+      const to = after.vaults.find((x) => x.id === vault.id)?.balance ?? vault.balance;
       const from = Number(vault.balance) || 0;
-      return { vaultId: vault.id, name: vault.name, from, to: after, negative: after < 0 };
+      return { vaultId: vault.id, name: vault.name, from, to, negative: to < 0 };
     })
     .filter((row) => row.from !== row.to);
   return { tx, rows, locked: Boolean(tx.batchId) };
@@ -732,19 +735,15 @@ export function planRepairCancellation(state, repairId) {
   const settlement = repair.settlementTxId
     ? (state.transactions || []).find((t) => t.id === repair.settlementTxId)
     : null;
-  let rows = [];
-  if (settlement) {
-    const cols = cloneCollections(state);
-    applyTransactionEffects(cols, settlement, -1);
-    rows = state.vaults
-      .map((vault) => {
-        const after = cols.vaults.find((x) => x.id === vault.id)?.balance ?? vault.balance;
-        const from = Number(vault.balance) || 0;
-        return { vaultId: vault.id, name: vault.name, from, to: after, negative: after < 0 };
-      })
-      .filter((row) => row.from !== row.to);
-  }
-  return { repair, settlement, rows, partsReturned: (repair.parts || []).length, delivered: Boolean(repair.settlementTxId) };
+  const after = cancelRepair(state, repairId);
+  const rows = state.vaults
+    .map((vault) => {
+      const to = after.vaults.find((x) => x.id === vault.id)?.balance ?? vault.balance;
+      const from = Number(vault.balance) || 0;
+      return { vaultId: vault.id, name: vault.name, from, to, negative: to < 0 };
+    })
+    .filter((row) => row.from !== row.to);
+  return { repair, settlement, rows, partsReturned: (repair.parts || []).length, delivered: Boolean(settlement) };
 }
 
 export function deleteTransaction(state, txId) {
@@ -756,7 +755,31 @@ export function deleteTransaction(state, txId) {
   applyTransactionEffects(cols, existing, -1);
   cols.transactions = cols.transactions.filter((t) => t.id !== txId);
 
-  return stabilizeVaultOpenings({ ...state, ...cols }, [existing.vaultId, existing.toVaultId].filter(Boolean));
+  let next = { ...state, ...cols };
+
+  // If this movement settled a repair, the ticket learns it is no longer settled, so a later
+  // cancel cannot take the same money back a second time.
+  if (existing.repairId) {
+    const now = new Date().toISOString();
+    next = {
+      ...next,
+      repairs: (next.repairs || []).map((repair) =>
+        repair.id === existing.repairId
+          ? {
+              ...repair,
+              settlementTxId: '',
+              settledAmount: 0,
+              reversedTxId: txId,
+              status: repair.status === 'delivered' ? 'ready' : repair.status,
+              updatedAt: now,
+              history: [...(repair.history || []), { status: 'reversal', at: now, reversedTxId: txId }]
+            }
+          : repair
+      )
+    };
+  }
+
+  return stabilizeVaultOpenings(next, [existing.vaultId, existing.toVaultId].filter(Boolean));
 }
 
 export function updateTransaction(state, txId, updates) {
@@ -978,9 +1001,31 @@ export function cancelRepair(state, repairId) {
   const reversedVaults = [];
   let transactions = cols.transactions;
 
-  // A delivered ticket posted its money; cancelling it takes that money back, once.
+  // A delivered ticket posted its money; cancelling it takes that money back, once. If the
+  // movement was already deleted from the ledger, there is nothing left to reverse.
   if (repair.settlementTxId) {
     const settlement = (state.transactions || []).find((t) => t.id === repair.settlementTxId);
+    if (!settlement) {
+      const nowIso = new Date().toISOString();
+      return stabilizeVaultOpenings(
+        {
+          ...state,
+          repairs: (state.repairs || []).map((r) =>
+            r.id === repairId
+              ? {
+                  ...r,
+                  status: 'canceled',
+                  settlementTxId: '',
+                  settledAmount: 0,
+                  updatedAt: nowIso,
+                  history: [...(r.history || []), { status: 'canceled', at: nowIso, note: 'already reversed' }]
+                }
+              : r
+          )
+        },
+        []
+      );
+    }
     if (settlement) {
       applyTransactionEffects(cols, settlement, -1);
       transactions = transactions.filter((t) => t.id !== settlement.id);
